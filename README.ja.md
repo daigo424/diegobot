@@ -18,6 +18,7 @@ diegobot/
 │   ├── esp32/          # ESP32ファームウェア(PlatformIO)。本番/動作確認テスト一式(現在使用中)
 │   ├── pico/           # Picoファームウェア(PlatformIO)。本番/動作確認テスト一式 → edge/pico/README.md
 │   └── provisioning/   # ラズパイの初期セットアップ自動化 + BLE Wi-Fiプロビジョニングデーモン → edge/provisioning/README.md
+├── server/vla/          # VLAのデータ集め・学習・実行(LeRobot、Isaac Lab) → server/vla/README.md
 ├── mobile/              # Flutterアプリ「diegoctl」(BLEプロビジョニング + ジョイスティック操縦)
 ├── doc/                 # 配線などハードウェアドキュメント
 └── Makefile             # 開発・デプロイの各種操作をまとめたエントリポイント

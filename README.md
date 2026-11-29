@@ -29,6 +29,7 @@ diegobot/
 │   ├── esp32/          # ESP32 firmware (PlatformIO). Production + verification test firmwares (currently in use)
 │   ├── pico/           # Pico firmware (PlatformIO). Production + verification test firmwares → edge/pico/README.md
 │   └── provisioning/   # Raspberry Pi initial-setup automation + BLE Wi-Fi provisioning daemon → edge/provisioning/README.md
+├── server/vla/          # VLA data collection, training and running (LeRobot, Isaac Lab) → server/vla/README.md
 ├── mobile/              # Flutter app "diegoctl" (BLE provisioning + joystick teleop)
 ├── doc/                 # Hardware documentation (wiring, etc.)
 └── Makefile             # Entry point for dev/deploy operations
