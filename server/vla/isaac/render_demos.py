@@ -10,6 +10,7 @@ import argparse
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 from isaaclab.app import add_launcher_args, launch_simulation
@@ -67,7 +68,9 @@ def main():
                         next_time += env.step_dt
                         time.sleep(max(0.0, next_time - time.monotonic()))
                 ok = bool(success_term.func(env, **success_term.params)[0])
-                path = args.out / f'{Path(args.dataset).stem}_{name}.mp4'
+                recorded = data._hdf5_data_group[name].attrs.get('recorded_at')
+                when = f'_{datetime.fromisoformat(recorded):%Y%m%d-%H%M%S}' if recorded else ''
+                path = args.out / f'{Path(args.dataset).stem}_{name}{when}.mp4'
                 imageio.mimwrite(path, frames, fps=round(1.0 / env.step_dt), macro_block_size=8)
                 print(f'{name}: {len(frames)} frames, lifted at the end: {ok} -> {path}', flush=True)
         if getattr(args, 'visualizer', None):

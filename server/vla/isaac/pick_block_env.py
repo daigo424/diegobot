@@ -24,7 +24,6 @@ from isaaclab.sensors.frame_transformer.frame_transformer_cfg import FrameTransf
 from isaaclab.utils import configclass
 from isaaclab_physx.physics import PhysxCfg
 from isaaclab_tasks.contrib.stack.mdp.observations import ee_frame_pos, ee_frame_quat
-from isaaclab_tasks.contrib.stack.mdp.stack_events import randomize_object_pose
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from diegobot_scene import (  # noqa: E402
@@ -90,18 +89,35 @@ def reset_arm(env, env_ids):
     robot.set_joint_position_target_index(target=pos, joint_ids=ids, env_ids=env_ids)
 
 
+# Front of the chassis in base_footprint. The block may touch it with an end, but the jaws close on the long faces,
+# so a long face needs room for a jaw on the chassis side.
+CHASSIS_FRONT_X = 0.069
+JAW_ROOM = 0.012
+
+
+def random_block_pose(pose_range):
+    """(x, y, yaw) in pose_range that stays out of the chassis and leaves the jaws room to close."""
+    while True:
+        x, y, yaw = (lo + (hi - lo) * float(torch.rand(1)) for lo, hi in
+                     (pose_range['x'], pose_range['y'], pose_range['yaw']))
+        reach_back = BLOCK_SIZE[0] / 2 * abs(math.cos(yaw)) + BLOCK_SIZE[1] / 2 * abs(math.sin(yaw))
+        jaw_back = (BLOCK_SIZE[1] / 2 + JAW_ROOM) * abs(math.sin(yaw))
+        if x - reach_back >= CHASSIS_FRONT_X + 0.002 and x - jaw_back >= CHASSIS_FRONT_X:
+            return x, y, yaw
+
+
 def place_block(env, env_ids, pose_range):
     """Put the block at ``env.block_start`` when a replay or a planner sets it, else at a random pose.
 
     ``env.block_start`` is one (x, y, yaw) for every env, or a dict of them by env index.
     """
     start = getattr(env, 'block_start', None)
-    if start is None:
-        randomize_object_pose(env, env_ids, [SceneEntityCfg('block')], pose_range=pose_range)
-        return
     if isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-    starts = [start[int(i)] if isinstance(start, dict) else start for i in env_ids]
+    if start is None:
+        starts = [random_block_pose(pose_range) for _ in env_ids]
+    else:
+        starts = [start[int(i)] if isinstance(start, dict) else start for i in env_ids]
     pose = torch.tensor([[x, y, BLOCK_SIZE[2] / 2, *yaw_quat(yaw)] for x, y, yaw in starts], device=env.device)
     pose[:, :3] += env.scene.env_origins[env_ids]
     block = env.scene['block']
@@ -110,20 +126,32 @@ def place_block(env, env_ids, pose_range):
                                            env_ids=env_ids)
 
 
-def record_successes(env_cfg, dataset):
-    """Record initial state, actions, states and policy observations, writing only the successful episodes."""
+def record_successes(env_cfg, dataset, keep_failed=False):
+    """Record initial state, actions, states and policy observations of the episodes passed to save_episode.
+
+    Successes go to the dataset; with keep_failed, failures go to <dataset>_failed.hdf5, and an episode cut short by a
+    termination is not written by itself.
+    """
     env_cfg.recorders = ActionStateRecorderManagerCfg()
     env_cfg.recorders.dataset_export_dir_path = os.path.dirname(os.path.abspath(dataset))
     env_cfg.recorders.dataset_filename = os.path.splitext(os.path.basename(dataset))[0]
-    env_cfg.recorders.dataset_export_mode = DatasetExportMode.EXPORT_SUCCEEDED_ONLY
+    if keep_failed:
+        env_cfg.recorders.dataset_export_mode = DatasetExportMode.EXPORT_SUCCEEDED_FAILED_IN_SEPARATE_FILES
+        env_cfg.recorders.export_in_record_pre_reset = False
+    else:
+        env_cfg.recorders.dataset_export_mode = DatasetExportMode.EXPORT_SUCCEEDED_ONLY
     os.makedirs(env_cfg.recorders.dataset_export_dir_path, exist_ok=True)
 
 
-def save_success(env, env_index=0):
+def save_episode(env, success, env_index=0):
     env.recorder_manager.record_pre_reset([env_index], force_export_or_skip=False)
     env.recorder_manager.set_success_to_episodes([env_index],
-                                                 torch.tensor([[True]], dtype=torch.bool, device=env.device))
+                                                 torch.tensor([[success]], dtype=torch.bool, device=env.device))
     env.recorder_manager.export_episodes([env_index])
+
+
+def save_success(env, env_index=0):
+    save_episode(env, True, env_index)
 
 
 def head_image(env):

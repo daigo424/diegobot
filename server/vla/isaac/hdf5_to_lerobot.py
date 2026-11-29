@@ -3,7 +3,7 @@ real recordings, so both can be trained on together.
 
 Run with the LeRobot Python environment, e.g.
     python server/vla/isaac/hdf5_to_lerobot.py data/vla/isaac/demos/pick_block_mimic.hdf5 \
-        data/vla/lerobot/pick_block_sim_mimic --task "Pick up the block"
+        data/vla/lerobot/pick_block_sim_mimic [--task "Pick up the block"]
 """
 import argparse
 import shutil
@@ -22,7 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('hdf5', type=Path, nargs='+', help='Isaac Lab datasets (successful episodes only)')
     parser.add_argument('out', type=Path)
-    parser.add_argument('--task', default='Pick up the block')
+    parser.add_argument('--task', help='instruction for episodes that do not keep one (make sim-record-vla and sim-mimic keep it)')
     parser.add_argument('--repo-id')
     parser.add_argument('--fps', type=int, default=15, help='frame rate of the real recordings')
     parser.add_argument('--overwrite', action='store_true')
@@ -52,11 +52,14 @@ def main():
             episode = f['data'][name]
             if not episode.attrs.get('success', True):
                 continue
+            task = episode.attrs.get('task', f['data'].attrs.get('task', args.task))
+            if task is None:
+                raise SystemExit(f'{path} {name} keeps no instruction; give --task')
             state = episode['obs/joint_pos'][::step].astype(np.float32)
             action = episode['actions'][::step].astype(np.float32)
             images = {cam: episode[key][::step] for cam, key in CAMERAS.items()}
             for k in range(len(state)):
-                frame = {'observation.state': state[k], 'action': action[k], 'task': args.task}
+                frame = {'observation.state': state[k], 'action': action[k], 'task': str(task)}
                 for cam in CAMERAS:
                     frame[f'observation.images.{cam}'] = images[cam][k]
                 dataset.add_frame(frame)

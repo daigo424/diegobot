@@ -184,6 +184,9 @@ adjust-head-camera:
 # 学習したポリシーで実機のアームを動かす(Enterで開始/停止)。LeRobot(torch)がROSのコンテナに無いため、
 # 推論サーバーは開発機のPython(VLA_PYTHON)で動かし、コンテナのpolicy_runnerがTCPで使う。
 VLA_PYTHON ?= $(HOME)/.platformio/penv/bin/python
+VLA_BIN     = $(dir $(VLA_PYTHON))
+space := $(subst ,, )
+comma := ,
 POLICY     ?= data/vla/train/act_pick_block/checkpoints/last/pretrained_model
 # 推論の出し方を変える引数(例: POLICY_ARGS="--temporal-ensemble 0.01"、"--n-action-steps 10")。
 POLICY_ARGS ?=
@@ -193,6 +196,35 @@ run-policy:
 	$(VLA_PYTHON) -c "import socket,sys,time; end=time.time()+120; ok=lambda: socket.socket().connect_ex(('127.0.0.1',5555))==0; \
 	[time.sleep(1) for _ in iter(lambda: ok() or time.time()>end, True)]; sys.exit(0 if ok() else 'policy server did not start')" && \
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop policy_runner $(if $(TASK),--ros-args -p task:='$(TASK)')"
+
+# make record-vlaの記録(data/vla/raw/<DATASET>)をLeRobotデータセットdata/vla/lerobot/<DATASET>に変える。
+vla-convert:
+	$(VLA_PYTHON) server/vla/convert_episodes.py data/vla/raw/$(DATASET) data/vla/lerobot/$(DATASET)
+
+# LeRobotデータセットをまとめる(例: make vla-merge DATASET=pick_block_v2_mimic DATASETS="pick_block_v2 pick_block_sim_l500")。
+DATASETS ?=
+vla-merge:
+	$(if $(DATASETS),,$(error DATASETS にまとめるデータセット名を空白区切りで渡してください))
+	$(VLA_BIN)lerobot-edit-dataset --repo_id diegobot/$(DATASET) --operation.type merge \
+	  --operation.repo_ids "[$(subst $(space),$(comma) ,$(addprefix diegobot/,$(DATASETS)))]" \
+	  --operation.roots "[$(subst $(space),$(comma) ,$(addprefix data/vla/lerobot/,$(DATASETS)))]" \
+	  --new_repo_id diegobot/$(DATASET) --new_root data/vla/lerobot/$(DATASET)
+
+# LeRobotデータセットdata/vla/lerobot/<DATASET>で学習し、data/vla/train/<JOB>に出す(ログはdata/vla/train_<JOB>.log)。
+# POLICY_TYPEはsmolvla(SmolVLAから学習、約3時間)かact。STEPSを空にすると、それぞれの既定(smolvla 20000・act 30000)。
+POLICY_TYPE ?= smolvla
+STEPS       ?=
+JOB         ?= $(POLICY_TYPE)_$(DATASET)
+TRAIN_ARGS_smolvla = --policy.path=lerobot/smolvla_base --policy.empty_cameras=1 --batch_size=32 --steps=$(or $(STEPS),20000) \
+  '--rename_map={"observation.images.head": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}'
+TRAIN_ARGS_act = --policy.type=act --policy.chunk_size=30 --policy.n_action_steps=30 --batch_size=16 --steps=$(or $(STEPS),30000)
+vla-train:
+	@test -d data/vla/lerobot/$(DATASET) || { echo "data/vla/lerobot/$(DATASET) が無い(make vla-convert・sim-convert・vla-mergeで作る)"; exit 1; }
+	@test ! -e data/vla/train/$(JOB) || { echo "data/vla/train/$(JOB) が既にある(JOB=<別の名前>を渡す)"; exit 1; }
+	$(VLA_BIN)lerobot-train $(TRAIN_ARGS_$(POLICY_TYPE)) \
+	  --dataset.repo_id=diegobot/$(DATASET) --dataset.root=data/vla/lerobot/$(DATASET) --dataset.image_transforms.enable=true \
+	  --policy.device=cuda --policy.push_to_hub=false --wandb.enable=false \
+	  --output_dir=data/vla/train/$(JOB) --job_name=$(JOB) 2>&1 | tee data/vla/train_$(JOB).log
 
 # シミュレーター(Isaac Lab)の記録(HDF5)を画面で再生し、頭部|手首カメラの動画もdata/vla/isaac/videosに保存する。
 # SIM_DEMOSで本を選ぶ(例: SIM_DEMOS="demo_0 demo_13"、空なら全部)。SIM_VIEW=0なら画面を出さず動画だけ作る。
@@ -205,6 +237,56 @@ sim-replay:
 	cd $(ISAACLAB) && PATH="$(ISAAC_BIN):$$(echo "$$PATH" | tr ':' '\n' | grep -v platformio | paste -sd:)" OMNI_KIT_ACCEPT_EULA=yes \
 	  python $(CURDIR)/server/vla/isaac/render_demos.py $(CURDIR)/$(SIM_DATASET) --out $(CURDIR)/data/vla/isaac/videos \
 	  $(if $(SIM_DEMOS),--demos $(SIM_DEMOS)) $(if $(filter 1,$(SIM_VIEW)),--viz kit --realtime)
+
+# Isaac Labの環境で動かす(platformioのPythonをPATHから外す)。
+ISAAC_ENV = cd $(ISAACLAB) && export PATH="$(ISAAC_BIN):$$(echo "$$PATH" | tr ':' '\n' | grep -v platformio | paste -sd:)" OMNI_KIT_ACCEPT_EULA=yes PYTHONPATH=$(CURDIR)/server/vla/isaac
+MIMIC = scripts/imitation_learning/isaaclab_mimic
+SIM_RAW = data/vla/isaac/raw
+
+# make record-vlaのシミュレーター版。SO-101リーダーアーム(開発機のUSB)でシミュレーターの腕を動かし、Mimicの元の記録を作る。
+# DATASET・TASK・SCENEとキー(Enter・f・x・n・q)はmake record-vlaと同じ。積み木は1本ごとに置き直す。
+# 同じDATASETなら続きとして足し、違うDATASETなら別のデータセットになる。起動ごとにdata/vla/isaac/raw/<DATASET>/<開始日時>.hdf5
+# (失敗は<開始日時>_failed.hdf5)に保存し、終わるたびに成功の全部をdata/vla/isaac/raw/<DATASET>.hdf5へまとめ直す。
+sim-record-vla:
+	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make sim-record-vla DATASET=pick_block_sim TASK="Pick up the block")))
+	$(ISAAC_ENV); \
+	  python $(CURDIR)/server/vla/isaac/record_teleop.py --viz kit --dataset_dir $(CURDIR)/$(SIM_RAW)/$(DATASET) --task '$(TASK)' --scene '$(SCENE)'; \
+	  parts=$$(ls $(CURDIR)/$(SIM_RAW)/$(DATASET)/*[0-9].hdf5 2>/dev/null); \
+	  [ -z "$$parts" ] || python $(CURDIR)/server/vla/isaac/merge_sessions.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 $$parts
+
+# make sim-record-vlaの記録(DATASET)からMimicで置き場所を変えた記録を作る(頭部・手首カメラの画像と見た目の散らし付き)。
+# 区切りの注釈を付け直してから、成功をNUM本集める(途中で失敗したら出力を消す)。LIGHTは照明の明るさ。出力はdata/vla/isaac/mimic/<DATASET>_light<LIGHT>.hdf5。
+NUM      ?= 50
+LIGHT    ?= 600
+NUM_ENVS ?= 4
+SIM_MIMIC_OUT = $(CURDIR)/data/vla/isaac/mimic/$(DATASET)_light$(LIGHT).hdf5
+sim-mimic:
+	@test -f $(SIM_RAW)/$(DATASET).hdf5 || { echo "$(SIM_RAW)/$(DATASET).hdf5 が無い(先に make sim-record-vla DATASET=$(DATASET))"; exit 1; }
+	@test ! -e $(SIM_MIMIC_OUT) || { echo "$(SIM_MIMIC_OUT) が既にある(消すかLIGHT・DATASETを変える)"; exit 1; }
+	$(ISAAC_ENV) && mkdir -p $(dir $(SIM_MIMIC_OUT)) && \
+	  python $(MIMIC)/annotate_demos.py --task Diegobot-PickBlock-Joint-Mimic-v0 --external_callback diegobot_tasks.register --auto \
+	    --input_file $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 --output_file $(CURDIR)/$(SIM_RAW)/$(DATASET)_annotated.hdf5 && \
+	  DIEGOBOT_LIGHT=$(LIGHT) python $(MIMIC)/generate_dataset.py --task Diegobot-PickBlock-Joint-Mimic-Visual-v0 \
+	    --external_callback diegobot_tasks.register --input_file $(CURDIR)/$(SIM_RAW)/$(DATASET)_annotated.hdf5 \
+	    --output_file $(SIM_MIMIC_OUT) --generation_num_trials $(NUM) --num_envs $(NUM_ENVS) && \
+	  python $(CURDIR)/server/vla/isaac/copy_task.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 $(SIM_MIMIC_OUT) \
+	  || { rm -f $(SIM_MIMIC_OUT); exit 1; }
+
+# make sim-record-vlaの記録(DATASET)そのものに、頭部・手首カメラの画像を付ける(Mimicを使わない場合と比べるため)。
+# 記録の動きをそのまま再生し、見た目はsim-mimicと同じように散らす。出力はdata/vla/isaac/rendered/<DATASET>_light<LIGHT>.hdf5。
+SIM_RENDER_OUT = $(CURDIR)/data/vla/isaac/rendered/$(DATASET)_light$(LIGHT).hdf5
+sim-render:
+	@test -f $(SIM_RAW)/$(DATASET).hdf5 || { echo "$(SIM_RAW)/$(DATASET).hdf5 が無い(先に make sim-record-vla DATASET=$(DATASET))"; exit 1; }
+	@test ! -e $(SIM_RENDER_OUT) || { echo "$(SIM_RENDER_OUT) が既にある(消すかLIGHT・DATASETを変える)"; exit 1; }
+	$(ISAAC_ENV) && mkdir -p $(dir $(SIM_RENDER_OUT)) && \
+	  DIEGOBOT_LIGHT=$(LIGHT) python $(CURDIR)/server/vla/isaac/render_sources.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 --dataset $(SIM_RENDER_OUT) && \
+	  python $(CURDIR)/server/vla/isaac/copy_task.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 $(SIM_RENDER_OUT) \
+	  || { rm -f $(SIM_RENDER_OUT); exit 1; }
+
+# シミュレーターの記録(HDF5、画像付き)をLeRobotデータセットdata/vla/lerobot/<DATASET>に変える(SIM_DATASETは複数可)。
+# 指示文は記録に残したものを使う(残っていない記録ではTASKを渡す)。
+sim-convert:
+	$(VLA_PYTHON) server/vla/isaac/hdf5_to_lerobot.py $(SIM_DATASET) data/vla/lerobot/$(DATASET) $(if $(TASK),--task '$(TASK)')
 
 # 学習したポリシーをシミュレーターで動かし、積み木をつかめた回数を数える(推論サーバーはmake run-policyと同じもの)。
 # 既定は3×3の置き場所×積み木の向き2通り。SIM_EVAL_ARGSで変える(例: "--random 20"、"--look random"、"--save_video")。
