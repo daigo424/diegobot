@@ -28,7 +28,8 @@ from isaaclab_tasks.contrib.stack.mdp.stack_events import randomize_object_pose
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from diegobot_scene import (  # noqa: E402
-    ARM_JOINTS, BASE, BLOCK_SIZE, GRIPPER_LINK, DiegobotSceneCfg, dress_scene, floor_texture, robot_cfg, yaw_quat)
+    ARM_JOINTS, BASE, BLOCK_BLUE, BLOCK_SIZE, GRIPPER_LINK, DiegobotSceneCfg, block_shader, camera_rgb, dress_scene,
+    floor_texture, floor_textures, robot_cfg, yaw_quat)
 
 REPO = Path(__file__).resolve().parents[3]
 ROBOT_USD = REPO / 'data/vla/isaac/diegobot/diegobot.usd/robot/robot.usda'
@@ -43,7 +44,33 @@ LIFT_HEIGHT = 0.04
 
 
 def dress(env, env_ids, floor, tile, yaw):
-    dress_scene(env.sim.stage, env.num_envs, floor_texture(TEXTURES, floor), tile, yaw)
+    env.floors = dress_scene(env.sim.stage, env.num_envs, floor_texture(TEXTURES, floor), tile, yaw,
+                             floor_size=env.scene.cfg.env_spacing)
+
+
+def randomize_look(env, env_ids, tile_range, block_gain_range, block_tint_range):
+    """Per-episode floor image, pattern rotation and repeat length, and block colour, for the reset envs only.
+
+    Isaac Lab's visual randomization events recolour every env at once, which would change the look of the envs
+    still in the middle of an episode.
+    """
+    if not hasattr(env, 'look_textures'):
+        env.look_textures = floor_textures(TEXTURES)
+    if isinstance(env_ids, slice):
+        env_ids = range(env.num_envs)[env_ids]
+    from pxr import Gf
+
+    def uniform(lo, hi):
+        return lo + (hi - lo) * torch.rand(()).item()
+
+    for i in (int(e) for e in env_ids):
+        texture = env.look_textures[torch.randint(len(env.look_textures), ()).item()]
+        env.floors[i].set(texture, uniform(*tile_range), uniform(0.0, 2 * math.pi))
+        shader = block_shader(env.sim.stage, i)
+        if shader is not None:
+            gain = uniform(*block_gain_range)
+            tint = [uniform(*block_tint_range) for _ in range(3)]
+            shader.GetInput('diffuseColor').Set(Gf.Vec3f(*[min(1.0, c * gain * t) for c, t in zip(BLOCK_BLUE, tint)]))
 
 
 def joint_ids(robot, names):
@@ -64,15 +91,18 @@ def reset_arm(env, env_ids):
 
 
 def place_block(env, env_ids, pose_range):
-    """Put the block at ``env.block_start`` (x, y, yaw) when a replay sets it, else at a random pose."""
+    """Put the block at ``env.block_start`` when a replay or a planner sets it, else at a random pose.
+
+    ``env.block_start`` is one (x, y, yaw) for every env, or a dict of them by env index.
+    """
     start = getattr(env, 'block_start', None)
     if start is None:
         randomize_object_pose(env, env_ids, [SceneEntityCfg('block')], pose_range=pose_range)
         return
     if isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-    x, y, yaw = start
-    pose = torch.tensor([[x, y, BLOCK_SIZE[2] / 2, *yaw_quat(yaw)]], device=env.device).repeat(len(env_ids), 1)
+    starts = [start[int(i)] if isinstance(start, dict) else start for i in env_ids]
+    pose = torch.tensor([[x, y, BLOCK_SIZE[2] / 2, *yaw_quat(yaw)] for x, y, yaw in starts], device=env.device)
     pose[:, :3] += env.scene.env_origins[env_ids]
     block = env.scene['block']
     block.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
@@ -89,10 +119,19 @@ def record_successes(env_cfg, dataset):
     os.makedirs(env_cfg.recorders.dataset_export_dir_path, exist_ok=True)
 
 
-def save_success(env):
-    env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
-    env.recorder_manager.set_success_to_episodes([0], torch.tensor([[True]], dtype=torch.bool, device=env.device))
-    env.recorder_manager.export_episodes([0])
+def save_success(env, env_index=0):
+    env.recorder_manager.record_pre_reset([env_index], force_export_or_skip=False)
+    env.recorder_manager.set_success_to_episodes([env_index],
+                                                 torch.tensor([[True]], dtype=torch.bool, device=env.device))
+    env.recorder_manager.export_episodes([env_index])
+
+
+def head_image(env):
+    return camera_rgb(env.scene, 'head_camera')
+
+
+def wrist_image(env):
+    return camera_rgb(env.scene, 'wrist_camera')
 
 
 def block_pose(env):

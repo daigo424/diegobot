@@ -206,6 +206,18 @@ sim-replay:
 	  python $(CURDIR)/server/vla/isaac/render_demos.py $(CURDIR)/$(SIM_DATASET) --out $(CURDIR)/data/vla/isaac/videos \
 	  $(if $(SIM_DEMOS),--demos $(SIM_DEMOS)) $(if $(filter 1,$(SIM_VIEW)),--viz kit --realtime)
 
+# 学習したポリシーをシミュレーターで動かし、積み木をつかめた回数を数える(推論サーバーはmake run-policyと同じもの)。
+# 既定は3×3の置き場所×積み木の向き2通り。SIM_EVAL_ARGSで変える(例: "--random 20"、"--look random"、"--save_video")。
+# 結果はdata/vla/isaac/eval/<POLICYの学習の名前>/results.json。
+SIM_EVAL_ARGS ?=
+sim-eval:
+	@$(VLA_PYTHON) server/vla/policy_server.py $(POLICY) $(POLICY_ARGS) & server=$$!; \
+	trap "kill $$server 2>/dev/null" EXIT INT TERM; \
+	$(VLA_PYTHON) -c "import socket,sys,time; end=time.time()+120; ok=lambda: socket.socket().connect_ex(('127.0.0.1',5555))==0; \
+	[time.sleep(1) for _ in iter(lambda: ok() or time.time()>end, True)]; sys.exit(0 if ok() else 'policy server did not start')" && \
+	cd $(ISAACLAB) && PATH="$(ISAAC_BIN):$$(echo "$$PATH" | tr ':' '\n' | grep -v platformio | paste -sd:)" OMNI_KIT_ACCEPT_EULA=yes \
+	  python $(CURDIR)/server/vla/isaac/evaluate_policy.py --out $(CURDIR)/data/vla/isaac/eval/$(word 4,$(subst /, ,$(POLICY))) $(SIM_EVAL_ARGS)
+
 # manipulationに加え、探す・近づくアクション(/behavior_server/search, /behavior_server/approach)を出す。
 # 車体が動くため、周りに物が無い床で使う。先にmake perceptionも起動しておく。
 behaviors:

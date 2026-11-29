@@ -136,7 +136,7 @@ def block_cfg(x=0.25, y=0.10, yaw=0.0, ghost=False):
 class DiegobotSceneCfg(InteractiveSceneCfg):
     """Robot, block and cameras; ``robot`` has to be filled in with :func:`robot_cfg`."""
 
-    # The ground plane only collides; the floor look comes from the textured mesh made in make_floor.
+    # The ground plane only collides; the floor look comes from the textured mesh made by Floor.
     ground = AssetBaseCfg(prim_path='/World/ground', spawn=sim_utils.GroundPlaneCfg(visible=False))
     dome_light = AssetBaseCfg(prim_path='/World/dome_light',
                               spawn=sim_utils.DomeLightCfg(intensity=600.0, color=(1.0, 0.97, 0.92)))
@@ -150,42 +150,56 @@ class DiegobotSceneCfg(InteractiveSceneCfg):
     wrist_camera = wrist_camera()
 
 
-def make_floor(stage, path, texture, tile, yaw=0.0, size=6.0):
-    """Textured square floor at z=0. Its UVs repeat the image every ``tile`` metres."""
-    from pxr import Gf, Sdf, UsdGeom, UsdShade
+class Floor:
+    """Textured square floor at z=0 whose image, rotation and repeat length can be changed while running."""
 
-    h, n = size / 2, size / tile
-    mesh = UsdGeom.Mesh.Define(stage, path)
-    mesh.CreatePointsAttr([(-h, -h, 0.0), (h, -h, 0.0), (h, h, 0.0), (-h, h, 0.0)])
-    mesh.CreateFaceVertexCountsAttr([4])
-    mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
-    mesh.CreateNormalsAttr([(0.0, 0.0, 1.0)] * 4)
-    st = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.vertex)
-    st.Set([(0.0, 0.0), (n, 0.0), (n, n), (0.0, n)])
+    def __init__(self, stage, path, texture, tile, yaw=0.0, size=6.0):
+        from pxr import Sdf, UsdGeom, UsdShade
 
-    material = UsdShade.Material.Define(stage, f'{path}_material')
-    shader = UsdShade.Shader.Define(stage, f'{path}_material/surface')
-    shader.CreateIdAttr('UsdPreviewSurface')
-    shader.CreateInput('roughness', Sdf.ValueTypeNames.Float).Set(0.55)
-    reader = UsdShade.Shader.Define(stage, f'{path}_material/st_reader')
-    reader.CreateIdAttr('UsdPrimvarReader_float2')
-    reader.CreateInput('varname', Sdf.ValueTypeNames.Token).Set('st')
-    image = UsdShade.Shader.Define(stage, f'{path}_material/image')
-    image.CreateIdAttr('UsdUVTexture')
-    image.CreateInput('file', Sdf.ValueTypeNames.Asset).Set(texture)
-    image.CreateInput('wrapS', Sdf.ValueTypeNames.Token).Set('repeat')
-    image.CreateInput('wrapT', Sdf.ValueTypeNames.Token).Set('repeat')
-    image.CreateInput('st', Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), 'result')
-    shader.CreateInput('diffuseColor', Sdf.ValueTypeNames.Color3f).ConnectToSource(image.ConnectableAPI(), 'rgb')
-    material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')
-    UsdGeom.XformCommonAPI(mesh).SetRotate(Gf.Vec3f(0.0, 0.0, math.degrees(yaw)))
-    UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
-    return image.GetInput('file')
+        self.size = size
+        h = size / 2
+        self.mesh = UsdGeom.Mesh.Define(stage, path)
+        self.mesh.CreatePointsAttr([(-h, -h, 0.0), (h, -h, 0.0), (h, h, 0.0), (-h, h, 0.0)])
+        self.mesh.CreateFaceVertexCountsAttr([4])
+        self.mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+        self.mesh.CreateNormalsAttr([(0.0, 0.0, 1.0)] * 4)
+        self.st = UsdGeom.PrimvarsAPI(self.mesh).CreatePrimvar('st', Sdf.ValueTypeNames.TexCoord2fArray,
+                                                               UsdGeom.Tokens.vertex)
+        material = UsdShade.Material.Define(stage, f'{path}_material')
+        shader = UsdShade.Shader.Define(stage, f'{path}_material/surface')
+        shader.CreateIdAttr('UsdPreviewSurface')
+        shader.CreateInput('roughness', Sdf.ValueTypeNames.Float).Set(0.55)
+        reader = UsdShade.Shader.Define(stage, f'{path}_material/st_reader')
+        reader.CreateIdAttr('UsdPrimvarReader_float2')
+        reader.CreateInput('varname', Sdf.ValueTypeNames.Token).Set('st')
+        image = UsdShade.Shader.Define(stage, f'{path}_material/image')
+        image.CreateIdAttr('UsdUVTexture')
+        self.file = image.CreateInput('file', Sdf.ValueTypeNames.Asset)
+        image.CreateInput('wrapS', Sdf.ValueTypeNames.Token).Set('repeat')
+        image.CreateInput('wrapT', Sdf.ValueTypeNames.Token).Set('repeat')
+        image.CreateInput('st', Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), 'result')
+        shader.CreateInput('diffuseColor', Sdf.ValueTypeNames.Color3f).ConnectToSource(image.ConnectableAPI(), 'rgb')
+        material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')
+        UsdShade.MaterialBindingAPI.Apply(self.mesh.GetPrim()).Bind(material)
+        self.set(texture, tile, yaw)
+
+    def set(self, texture, tile, yaw):
+        """``tile``: floor length one texture image covers [m]; ``yaw``: rotation of the pattern [rad]."""
+        from pxr import Gf, UsdGeom
+
+        n = self.size / tile
+        self.file.Set(texture)
+        self.st.Set([(0.0, 0.0), (n, 0.0), (n, n), (0.0, n)])
+        UsdGeom.XformCommonAPI(self.mesh).SetRotate(Gf.Vec3f(0.0, 0.0, math.degrees(yaw)))
+
+
+def floor_textures(folder):
+    return [os.path.abspath(os.path.join(folder, f)) for f in sorted(os.listdir(folder))
+            if f.lower().endswith(('.png', '.jpg', '.jpeg'))]
 
 
 def floor_texture(folder, name):
-    return next(os.path.abspath(os.path.join(folder, f)) for f in sorted(os.listdir(folder))
-                if os.path.splitext(f)[0] == name)
+    return next(f for f in floor_textures(folder) if os.path.splitext(os.path.basename(f))[0] == name)
 
 
 def make_looks(stage):
@@ -235,9 +249,25 @@ def paint_robot(stage, robot_path):
         prim_utils.bind_visual_material(prim.GetPath(), f'/World/Looks/{look}', stage=stage)
 
 
-def dress_scene(stage, num_envs, texture, tile, yaw):
-    """Real-robot colours and the textured floor; the robot USD and the ground plane alone look different."""
+def dress_scene(stage, num_envs, texture, tile, yaw, floor_size=6.0):
+    """Real-robot colours and a textured floor under each env; the robot USD and the ground plane alone look different.
+
+    Returns the floors, one per env, so their look can be changed per episode.
+    """
     make_looks(stage)
+    floors = []
     for i in range(num_envs):
         paint_robot(stage, f'/World/envs/env_{i}/Robot')
-    make_floor(stage, '/World/floor', texture, tile, yaw)
+        floors.append(Floor(stage, f'/World/envs/env_{i}/Floor', texture, tile, yaw, floor_size))
+    return floors
+
+
+def block_shader(stage, env_index):
+    """UsdPreviewSurface of the block in one env, to recolour that env's block only."""
+    from pxr import Usd, UsdShade
+
+    for prim in Usd.PrimRange(stage.GetPrimAtPath(f'/World/envs/env_{env_index}/Block')):
+        shader = UsdShade.Shader(prim)
+        if shader and shader.GetInput('diffuseColor'):
+            return shader
+    return None
