@@ -10,7 +10,7 @@ from geometry_msgs.msg import PointStamped, PoseStamped
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
 from std_msgs.msg import Header
@@ -102,6 +102,9 @@ class ObjectFinder(Node):
 
         self.image_pub = self.create_publisher(Image, '~/image', 1)
         self.marker_pub = self.create_publisher(MarkerArray, '~/markers', 1)
+        # 探すたびの候補(OBBを測ったならその箱も)を描いた画像。呼ばれたときにしか出ないため、後から購読しても最後の1枚が届くようにする。
+        self.result_image_pub = self.create_publisher(CompressedImage, '~/result_image/compressed',
+                                                   QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_service(FindObjects, '~/find', self.on_find)
 
     def on_color(self, msg):
@@ -153,8 +156,8 @@ class ObjectFinder(Node):
             self.model.set_classes(queries)
             self.classes = queries
         # 深度と画素単位で重ねるため、マスクを入力画像の解像度で受け取る。
-        conf = request.min_score if request.min_score > 0.0 else self.conf
-        result = self.model.predict(frame, conf=conf, retina_masks=True, verbose=False)[0]
+        min_score = request.min_score if request.min_score > 0.0 else self.conf
+        result = self.model.predict(frame, conf=min_score, retina_masks=True, verbose=False)[0]
 
         fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
         masks = result.masks.data.cpu().numpy().astype(bool) if result.masks is not None else []
@@ -206,7 +209,53 @@ class ObjectFinder(Node):
         response.success = True
         response.message = f'found {len(response.objects)} object(s)'
         self.publish_debug(color_msg.header, result, response.objects)
+        self.publish_result_image(frame, color_msg.header, queries, min_score, response.objects, (fx, fy, cx, cy))
         return response
+
+    def publish_result_image(self, frame, header, queries, min_score, objects, intrinsics):
+        fx, fy, cx, cy = intrinsics
+        image = frame.copy()
+        title = f'{", ".join(queries)}  (min {min_score:.2f}, {len(objects)} found)'
+        cv2.rectangle(image, (0, 0), (image.shape[1], 22), (0, 0, 0), -1)
+        cv2.putText(image, title, (6, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        rotation = None
+        if any(o.obb_extents.x > 0.0 for o in objects):
+            try:
+                rotation, origin = self.camera_pose(header.frame_id, header.stamp)
+            except TransformException:
+                pass
+        for obj in objects:
+            b = obj.bbox
+            x0, y0 = int(b.center.position.x - b.size_x / 2), int(b.center.position.y - b.size_y / 2)
+            cv2.rectangle(image, (x0, y0), (int(x0 + b.size_x), int(y0 + b.size_y)), (255, 160, 0), 1)
+            has_obb = rotation is not None and obj.obb_extents.x > 0.0
+            # 向きが定まらない(上から見て丸い)物は、箱の向きが当てにならないことを色で分ける。
+            color = (0, 220, 0) if obj.obb_valid else (0, 200, 255)
+            if has_obb:
+                p, e = obj.obb_pose.pose, obj.obb_extents
+                yaw = 2.0 * np.arctan2(p.orientation.z, p.orientation.w)
+                c, s = np.cos(yaw), np.sin(yaw)
+                local = np.array([[dx * e.x / 2, dy * e.y / 2, dz * e.z / 2]
+                                  for dx in (-1, 1) for dy in (-1, 1) for dz in (-1, 1)])
+                corners = local @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]]) + [p.position.x, p.position.y,
+                                                                                  p.position.z]
+                cam = (corners - origin) @ rotation
+                if (cam[:, 2] > 0.01).all():
+                    uv = np.stack([cam[:, 0] / cam[:, 2] * fx + cx, cam[:, 1] / cam[:, 2] * fy + cy], 1).astype(int)
+                    for i in range(8):
+                        for j in range(i + 1, 8):
+                            if bin(i ^ j).count('1') == 1:
+                                cv2.line(image, tuple(uv[i]), tuple(uv[j]), color, 2, cv2.LINE_AA)
+            text = f'{obj.label} {obj.score:.2f}'
+            if has_obb:
+                text += f' {obj.obb_extents.x * 100:.1f}x{obj.obb_extents.y * 100:.1f}x{obj.obb_extents.z * 100:.1f}cm'
+            org = (x0, max(y0 - 6, 36))
+            cv2.putText(image, text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(image, text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.5, color if has_obb else (255, 200, 120), 1,
+                        cv2.LINE_AA)
+        ok, jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ok:
+            self.result_image_pub.publish(CompressedImage(header=header, format='jpeg', data=jpeg.tobytes()))
 
     def fill_obb(self, obj, mask, depth, intrinsics, stamp, camera_frame):
         try:
