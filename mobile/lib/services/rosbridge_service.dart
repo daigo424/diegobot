@@ -9,8 +9,22 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 const _robotHostname = 'diegobot.local';
 const _reconnectDelay = Duration(seconds: 2);
 
+class _Subscription {
+  _Subscription(this.topic, this.type, this.throttleMs, this.onMessage);
+
+  final String topic;
+  final String type;
+  final int throttleMs;
+  final void Function(Map<String, dynamic> msg) onMessage;
+}
+
+/// rosbridgeへの接続。既定ではロボット(diegobot.local)につなぎ、resolveHostを渡すとそのホストにつなぐ。
 class RosbridgeService {
+  RosbridgeService({this.resolveHost});
+
+  final Future<String?> Function()? resolveHost;
   final ValueNotifier<bool> isConnected = ValueNotifier(false);
+  final _subscriptions = <String, _Subscription>{};
 
   final _multicastLock = FlutterMulticastLock();
   WebSocketChannel? _channel;
@@ -27,12 +41,16 @@ class RosbridgeService {
   Future<void> retryNow() async {
     if (_stopped) return;
     _reconnectTimer?.cancel();
+    final old = _channel;
+    _channel = null;
+    isConnected.value = false;
+    await old?.sink.close();
     await _connectOnce();
   }
 
   Future<void> _connectOnce() async {
     if (_stopped) return;
-    final ip = await _resolveRobotIp();
+    final ip = await (resolveHost ?? _resolveRobotIp)();
     if (ip == null) {
       _scheduleReconnect();
       return;
@@ -47,10 +65,18 @@ class RosbridgeService {
       return;
     }
     isConnected.value = true;
+    for (final sub in _subscriptions.values) {
+      _sendSubscribe(sub);
+    }
     channel.stream.listen(
-      (_) {},
-      onDone: _handleDisconnect,
-      onError: (_) => _handleDisconnect(),
+      _onMessage,
+      // つなぎ直しで閉じた古い接続の終わりは無視する。
+      onDone: () {
+        if (identical(_channel, channel)) _handleDisconnect();
+      },
+      onError: (_) {
+        if (identical(_channel, channel)) _handleDisconnect();
+      },
     );
   }
 
@@ -84,6 +110,40 @@ class RosbridgeService {
     if (_stopped) return;
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(_reconnectDelay, _connectOnce);
+  }
+
+  void _onMessage(dynamic data) {
+    if (data is! String) return;
+    final message = jsonDecode(data);
+    if (message is! Map<String, dynamic> || message['op'] != 'publish') return;
+    final sub = _subscriptions[message['topic']];
+    final msg = message['msg'];
+    if (sub != null && msg is Map<String, dynamic>) sub.onMessage(msg);
+  }
+
+  /// 1つのトピックにつき購読は1つだけ持つ。接続し直したときは自動で購読し直す。
+  void subscribe(String topic, String type, void Function(Map<String, dynamic> msg) onMessage, {int throttleMs = 0}) {
+    unsubscribe(topic);
+    final sub = _Subscription(topic, type, throttleMs, onMessage);
+    _subscriptions[topic] = sub;
+    if (isConnected.value) _sendSubscribe(sub);
+  }
+
+  void unsubscribe(String topic) {
+    if (_subscriptions.remove(topic) == null) return;
+    if (isConnected.value) _channel?.sink.add(jsonEncode({'op': 'unsubscribe', 'id': topic, 'topic': topic}));
+  }
+
+  void _sendSubscribe(_Subscription sub) {
+    // queue_lengthを1にし、Wi-Fiが詰まったときは古い画像を捨てて最新だけを送らせる。
+    _channel?.sink.add(jsonEncode({
+      'op': 'subscribe',
+      'id': sub.topic,
+      'topic': sub.topic,
+      'type': sub.type,
+      'throttle_rate': sub.throttleMs,
+      'queue_length': 1,
+    }));
   }
 
   void publishCmdVel(double linearX, double angularZ) {
