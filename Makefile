@@ -307,6 +307,10 @@ behaviors:
 
 # Dify(LLM)から探す・近づく・つかむ・置くを呼ぶHTTP API(/openapi.jsonがスキーマ)。make perceptionとmake behaviorsも起動しておく。
 # edge/.envはコンテナを作るときにしか読まれないため、起動のたびにその時点の値を渡す。
+# Difyからロボットを動かすのに要る3つ(perception・behaviors・robot-tools)を1つの端末でまとめて起動する。
+robot-agent:
+	@EXEC_NO_TTY='$(EXEC) -T' bash scripts/robot-agent.sh
+
 robot-tools:
 	@. ./$(EDGE_ENV) && $(EXEC) -e ROBOT_TOOLS_PUBLIC_URL="$$ROBOT_TOOLS_PUBLIC_URL" -e ROBOT_TOOLS_API_KEY="$$ROBOT_TOOLS_API_KEY" \
 	  $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_robot_tools robot_tools"
