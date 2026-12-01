@@ -1,18 +1,46 @@
 #!/usr/bin/env bash
 # make perception・behaviors・robot-toolsをまとめて起動し、ログの各行に名前を付ける。
-# Ctrl+Cか、どれか1つが終わると3つとも止める。
+# Ctrl+Cか、どれか1つが終わると3つとも止める(launchの子が残らないよう、コンテナ内のプロセスが消えるまで待つ)。
 set -u
 
-# 名前|コンテナ|コンテナ内のプロセスを見分けるパターン
+# 名前|コンテナ|そのターゲットが立てるプロセス(launchの子も含む)を見分けるパターン
 targets=(
-  "perception|diegobot_perception|ros2 launch amr_perception"
-  "behaviors|diegobot_container|ros2 launch amr_behaviors"
+  "perception|diegobot_perception|amr_perception|perception_container"
+  "behaviors|diegobot_container|amr_behaviors|amr_manipulation|move_group"
   "robot-tools|diegobot_container|amr_robot_tools"
 )
 
+# diegobot_containerはpid: hostのため、コンテナ内のpgrepだとホストの同じ文字列を含むプロセス
+# (docker compose execの手元側など)まで拾う。そのコンテナに属するプロセスだけをdocker topで選ぶ。
+container_pids() {
+  local container=$1 pattern=$2
+  if [ "$(docker inspect -f '{{.HostConfig.PidMode}}' "$container")" = host ]; then
+    docker top "$container" -eo pid,args 2>/dev/null | awk 'NR > 1' | grep -E -- "$pattern" | awk '{print $1}'
+  else
+    docker exec "$container" pgrep -f -- "$pattern"
+  fi
+}
+
+any_left() {
+  for t in "${targets[@]}"; do
+    IFS='|' read -r name container pattern <<<"$t"; pattern=${t#*|*|}
+    [ -n "$(container_pids "$container" "$pattern")" ] && return 0
+  done
+  return 1
+}
+
+signal_all() {
+  local sig=$1 pids
+  for t in "${targets[@]}"; do
+    IFS='|' read -r name container pattern <<<"$t"; pattern=${t#*|*|}
+    pids=$(container_pids "$container" "$pattern" | tr '\n' ' ')
+    [ -n "${pids// }" ] && docker exec "$container" kill "-$sig" $pids 2>/dev/null
+  done
+}
+
 for t in "${targets[@]}"; do
-  IFS='|' read -r name container pattern <<<"$t"
-  if docker exec "$container" pgrep -f "$pattern" >/dev/null 2>&1; then
+  IFS='|' read -r name container pattern <<<"$t"; pattern=${t#*|*|}
+  if [ -n "$(container_pids "$container" "$pattern")" ]; then
     echo "make $name がもう動いています。同じノードが二重に立つため先に止めてください。" >&2
     exit 1
   fi
@@ -22,30 +50,24 @@ done
 stop_all() {
   trap '' INT TERM
   echo "[robot-agent] 止めています..." >&2
-  for t in "${targets[@]}"; do
-    IFS='|' read -r name container pattern <<<"$t"
-    docker exec "$container" pkill -INT -f "$pattern" 2>/dev/null
-  done
-  for _ in $(seq 20); do
+  signal_all INT
+  # Ctrl+Cで手元のexecはすぐ終わるため、終わったかはコンテナ内のプロセスで見る。
+  for _ in $(seq 30); do
     sleep 0.5
-    jobs -r | grep -q . || break
+    any_left || break
   done
-  for t in "${targets[@]}"; do
-    IFS='|' read -r name container pattern <<<"$t"
-    docker exec "$container" pkill -KILL -f "$pattern" 2>/dev/null
-  done
+  signal_all KILL
   wait
   exit 0
 }
 trap stop_all INT TERM
 
 for t in "${targets[@]}"; do
-  IFS='|' read -r name container pattern <<<"$t"
+  name=${t%%|*}
   # TTYを3つが取り合うとCtrl+Cが1つにしか届かないため、TTY無しで動かす。
   make --no-print-directory "$name" "EXEC=$EXEC_NO_TTY -e PYTHONUNBUFFERED=1" \
     > >(sed -u "s/^/[$name] /") 2>&1 &
 done
 
 wait -n
-echo "[robot-agent] 1つが終わったため全部止めます。" >&2
 stop_all
