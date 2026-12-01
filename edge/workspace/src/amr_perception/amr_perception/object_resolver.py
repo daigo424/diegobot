@@ -15,7 +15,8 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from sensor_msgs.msg import CompressedImage, Image
 from tf2_ros import Buffer, TransformException, TransformListener
 import tf2_geometry_msgs  # noqa: F401  PointStampedをBuffer.transformで変換できるよう登録する
 
@@ -78,6 +79,40 @@ def make_grid(image, objects, tile_px, margin):
     rows = math.ceil(len(tiles) / cols)
     tiles += [np.full_like(tiles[0], 255)] * (rows * cols - len(tiles))
     return np.vstack([np.hstack(tiles[r * cols:(r + 1) * cols]) for r in range(rows)])
+
+
+CODE_NAMES = {getattr(ResolveObject.Response, n): n for n in
+              ('SUCCESS', 'NOT_FOUND', 'NO_MATCH', 'AMBIGUOUS', 'TOO_FAR', 'FAILED')}
+
+
+def same_object(a, b):
+    return (a.bbox.center.position.x, a.bbox.center.position.y, a.bbox.size_x, a.bbox.size_y) == \
+        (b.bbox.center.position.x, b.bbox.center.position.y, b.bbox.size_x, b.bbox.size_y)
+
+
+def draw_result(image, objects, shown, response):
+    """候補をすべて細い枠で、VLMに見せた候補をグリッドと同じ番号で、選んだ物を太い枠で描く。
+    OpenCVは日本語を描けないため、文字は英数字だけにする。"""
+    image = image.copy()
+    chosen = response.object if response.error_code == ResolveObject.Response.SUCCESS else None
+    for obj in objects:
+        b = obj.bbox
+        x0, y0 = int(b.center.position.x - b.size_x / 2), int(b.center.position.y - b.size_y / 2)
+        x1, y1 = int(x0 + b.size_x), int(y0 + b.size_y)
+        number = next((i for i, o in enumerate(shown, 1) if same_object(o, obj)), None)
+        picked = chosen is not None and same_object(chosen, obj)
+        color = (255, 0, 255) if picked else (0, 0, 255) if number else (160, 160, 160)
+        cv2.rectangle(image, (x0, y0), (x1, y1), color, 4 if picked else 1)
+        text = (f'#{number} ' if number else '') + ('CHOSEN' if picked else f'{obj.score:.2f}')
+        org = (x0, max(y0 - 6, 36))
+        cv2.putText(image, text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 4, cv2.LINE_AA)
+        cv2.putText(image, text, org, cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2 if picked else 1, cv2.LINE_AA)
+    number = next((i for i, o in enumerate(shown, 1) if chosen is not None and same_object(o, chosen)), None)
+    title = f'resolve: {CODE_NAMES.get(response.error_code, response.error_code)}'
+    title += f' -> #{number} of {len(shown)}' if number else f' ({len(shown)} shown to the VLM)'
+    cv2.rectangle(image, (0, 0), (image.shape[1], 24), (0, 0, 0), -1)
+    cv2.putText(image, title, (6, 17), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+    return image
 
 
 def parse_answer(text, count):
@@ -188,16 +223,38 @@ class ObjectResolver(Node):
         self.find_client = self.create_client(FindObjects, '/object_finder/find',
                                               callback_group=MutuallyExclusiveCallbackGroup())
         self.grid_pub = self.create_publisher(Image, '~/grid', 1)
+        # 見分けるたびの候補と選んだ物を描いた画像。後から購読しても最後の1枚が届くようにする。
+        self.result_image_pub = self.create_publisher(CompressedImage, '~/result_image/compressed',
+                                                      QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.last_found, self.last_shown = None, []
         self.create_service(ResolveObject, '~/resolve', self.on_resolve,
                             callback_group=MutuallyExclusiveCallbackGroup())
 
     def on_resolve(self, request, response):
+        self.last_found, self.last_shown = None, []
         try:
-            return self.resolve(request, response)
+            response = self.resolve(request, response)
         except Exception as e:  # VLMやネットワークの失敗も結果として返し、呼ぶ側を待たせない
             self.get_logger().error(f'resolve failed: {e}')
             response.error_code, response.message = ResolveObject.Response.FAILED, str(e)
-            return response
+        try:
+            self.publish_result_image(response)
+        except Exception as e:  # 見るための画像なので、描けなくても答えは返す
+            self.get_logger().warn(f'cannot draw the result: {e}')
+        return response
+
+    def publish_result_image(self, response):
+        found = self.last_found
+        if found is None or not found.image.data:
+            return
+        image = cv2.imdecode(np.frombuffer(bytes(found.image.data), np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            return
+        ok, jpeg = cv2.imencode('.jpg', draw_result(image, found.objects, self.last_shown, response),
+                                [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if ok:
+            self.result_image_pub.publish(CompressedImage(header=found.image.header, format='jpeg',
+                                                          data=jpeg.tobytes()))
 
     def resolve(self, request, response):
         for name in ('default_queries', 'min_score', 'max_candidates', 'max_size', 'min_crop_px', 'exclude_radius',
@@ -214,6 +271,7 @@ class ObjectResolver(Node):
         if not found.success:
             response.error_code, response.message = ResolveObject.Response.FAILED, found.message
             return response
+        self.last_found = found
         candidates = self.select(found.objects, color, request.exclude)
         if not candidates:
             response.error_code = ResolveObject.Response.NOT_FOUND
@@ -227,6 +285,7 @@ class ObjectResolver(Node):
         image = cv2.imdecode(np.frombuffer(found.image.data, np.uint8), cv2.IMREAD_COLOR)
         others = [o for o in candidates if o.crop_px < self.min_crop_px]
         response.checked = visible
+        self.last_shown = visible
         crops = [crop_square(image, o, self.crop_margin) for o in visible]
         embeddings = self.embed([masked_crop(image, o, self.crop_margin) for o in visible])
         if embeddings is not None and self.answer_from_cache(name, visible, embeddings, others, response):

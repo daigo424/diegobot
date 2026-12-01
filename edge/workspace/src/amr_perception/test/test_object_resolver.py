@@ -159,3 +159,18 @@ def test_second_time_is_answered_from_the_cache_without_the_vlm():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_result_image_marks_the_chosen_candidate(resolver):
+    node, answers = resolver
+    answers.append('2')
+    published = []
+    node.result_image_pub.publish = published.append
+    objects = [candidate(200, 240, 150, score=0.9), candidate(420, 240, 150, score=0.4)]
+    node.find = lambda queries, color: found(objects)
+    res = node.on_resolve(ResolveObject.Request(target_name='ハチワレ'), ResolveObject.Response())
+    assert res.error_code == ResolveObject.Response.SUCCESS
+    image = cv2.imdecode(np.frombuffer(bytes(published[0].data), np.uint8), cv2.IMREAD_COLOR)
+    magenta = (image[:, :, 0] > 200) & (image[:, :, 1] < 80) & (image[:, :, 2] > 200)
+    xs = np.nonzero(magenta)[1]
+    assert xs.min() >= 420 - 75 - 4 and xs.max() <= 420 + 75 + 4
