@@ -165,7 +165,9 @@ def create_app(node, api_key):
 
     @app.post('/search', response_model=ActionResult, operation_id='search', dependencies=[Depends(authorize)],
               summary='Look around for an object without driving toward it. With target_name, returns '
-                      'FOUND_UNIDENTIFIED when there are candidates too far to identify; call approach next.')
+                      'FOUND_UNIDENTIFIED when there are candidates too far to identify. Call approach next only '
+                      'when the user wants the robot to go to or fetch the object; if the user only asked to '
+                      'search, report that candidates were seen but not identified, and do not approach.')
     def search(req: Target):
         node.target.drop()
         goal = SearchObject.Goal(queries=req.queries, color=req.color, target_name=req.target_name)
