@@ -2,6 +2,9 @@
 geometry_msgs/PointStamped position
 # trueならアームを動かさず、その場でグリッパーを開いて離すだけ。
 bool release_here
+# trueなら、短辺を挟んでつかんだ物の長辺がyaw(positionの座標系の水平の向き[rad])を向くよう、手首をひねってから置く。
+bool use_yaw
+float64 yaw
 ---
 uint8 SUCCESS=0
 uint8 NOT_HOLDING=1

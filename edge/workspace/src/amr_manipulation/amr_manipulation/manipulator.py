@@ -166,6 +166,7 @@ class Manipulator(Node):
                 self.move_side_linear(plan['start'], plan['end'], plan['pitch'], plan['direction'])
             else:
                 self.move_linear(plan['line'], plan['above_z'], plan['z'], plan.get('roll'))
+            self.stage(goal_handle, PickObject, 'closing')
             if self.grip(self.gripper_close) <= self.empty_grip_position:
                 raise ArmFailed('grasp', 'gripper closed on nothing')
             # 物は床に置かれている前提で、底(床)から道具点までの高さを覚えておく。
@@ -320,12 +321,16 @@ class Manipulator(Node):
         """指が閉じる向き(道具のx軸)を、物の短辺の向きに合わせる手首のひねり。向きが分からなければ既定のひねり。"""
         if not target.obb_valid or self.prior_yaw is None:
             return self.grasp_roll
+        return self.roll_for_yaw(self.prior_yaw, xy, z)
+
+    def roll_for_yaw(self, yaw, xy, z):
+        """長辺がyawを向いた物の短辺の向きへ、指が閉じる向き(道具のx軸)を合わせる手首のひねり。"""
         q = self.solve(xy, z)
         if q is None:
             return self.grasp_roll
         x = self.ik.fk(q)[:2, 0]
-        # 短辺はOBBのy軸。指は左右どちらから閉じても挟めるため、ひねりの差は±90°以内に収める。
-        delta = (self.prior_yaw + np.pi / 2 - np.arctan2(x[1], x[0]) + np.pi / 2) % np.pi - np.pi / 2
+        # 指は左右どちらから閉じても挟めるため、ひねりの差は±90°以内に収める。
+        delta = (yaw + np.pi / 2 - np.arctan2(x[1], x[0]) + np.pi / 2) % np.pi - np.pi / 2
         lo, hi = self.ik.lower[self.roll_joint], self.ik.upper[self.roll_joint]
         for roll in (self.grasp_roll + delta, self.grasp_roll + delta - np.pi, self.grasp_roll + delta + np.pi):
             if lo + 0.02 <= roll <= hi - 0.02:
@@ -390,17 +395,19 @@ class Manipulator(Node):
             else:
                 line, surface = self.place_target(req.position)
                 held = self.held_tool_height if self.held_tool_height is not None else self.min_tool_z - self.floor_z
-                plan = self.plan_vertical(line, max(surface + held + self.place_clearance, self.min_tool_z))
+                z = max(surface + held + self.place_clearance, self.min_tool_z)
+                roll = self.roll_for_yaw(self.place_yaw(req), line, z) if req.use_yaw else None
+                plan = self.plan_vertical(line, z, roll)
                 if plan is None:
                     raise ArmFailed('out_of_reach', f'({line[0]:.2f}, {line[1]:.2f}) is out of reach')
                 self.stage(goal_handle, PlaceObject, 'approaching')
                 self.move_to(plan['above'])
                 self.stage(goal_handle, PlaceObject, 'lowering')
-                self.move_linear(line, plan['above_z'], plan['z'])
+                self.move_linear(line, plan['above_z'], plan['z'], roll)
                 self.stage(goal_handle, PlaceObject, 'releasing')
                 self.grip(self.gripper_open)
                 self.stage(goal_handle, PlaceObject, 'lifting')
-                self.move_linear(line, plan['z'], plan['z'] + self.lift_height)
+                self.move_linear(line, plan['z'], plan['z'] + self.lift_height, roll)
                 self.stage(goal_handle, PlaceObject, 'retreating')
                 self.move_to(dict(zip(self.arm_joints, self.look_joints)))
             self.held_tool_height = None
@@ -421,6 +428,18 @@ class Manipulator(Node):
         except TransformException as e:
             raise ArmFailed('planning', f'cannot transform the place position: {e}')
         return (p.x, p.y), p.z
+
+    def place_yaw(self, request):
+        """置く向きをbase_linkでの向きに直す。frame_idが空ならbase_linkとみなす。"""
+        frame = request.position.header.frame_id
+        if not frame or frame == self.base_frame:
+            return request.yaw
+        try:
+            q = self.tf_buffer.lookup_transform(self.base_frame, frame, Time(),
+                                                timeout=RclDuration(seconds=0.5)).transform.rotation
+        except TransformException as e:
+            raise ArmFailed('planning', f'cannot transform the place yaw: {e}')
+        return request.yaw + yaw_of(q)
 
     # --- 共通 ---
 
