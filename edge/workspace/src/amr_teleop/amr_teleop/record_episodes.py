@@ -32,8 +32,8 @@ LATCHED = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL, reli
 
 
 class EpisodeRecorder(Node):
-    def __init__(self):
-        super().__init__('record_episodes')
+    def __init__(self, **kwargs):
+        super().__init__('record_episodes', **kwargs)
         p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
         self.root = os.path.join(p('output_dir', '/data/vla/raw'), p('dataset', 'test'))
         self.task = p('task', '')
@@ -44,6 +44,9 @@ class EpisodeRecorder(Node):
         self.head_pose = None
         self.object = None
         self.object_image = None
+        self.found_objects = []
+        # 呼び出し側(auto_collectなど)がepisode.jsonに足す情報。
+        self.extra = {}
         self.current_head = None
         topics = p('topics', ['/head_camera/color/image_raw/compressed', '/camera/camera/color/image_raw/compressed',
                               '/joint_states', '/leader/joint_states'])
@@ -168,6 +171,7 @@ class EpisodeRecorder(Node):
     def measure_object(self):
         """頭部カメラで物の位置・向き・大きさを測る。腕が動く前の、置いた時の姿勢をシミュレーターで再現するため。"""
         self.object_image = None
+        self.found_objects = []
         if not self.object_queries:
             return None
         if not self.find.wait_for_service(timeout_sec=1.0):
@@ -182,6 +186,7 @@ class EpisodeRecorder(Node):
             print('物の位置を測れなかった(応答が無い)', flush=True)
             return {'queries': self.object_queries, 'error': 'no response'}
         res = future.result()
+        self.found_objects = list(res.objects)
         objects = []
         for o in res.objects:
             q = o.obb_pose.pose.orientation
@@ -250,17 +255,25 @@ class EpisodeRecorder(Node):
         return ok
 
     def start(self):
+        if self.prepare():
+            self.begin()
+
+    def prepare(self):
+        """頭部を記録の向きにし、物を測る。記録はまだ始めない。"""
         if self.fixed_head_pose is not None:
             print('頭部を記録の向きに動かしている…', flush=True)
             if not self.move_head():
-                return
+                return False
             self.head_pose = list(self.fixed_head_pose)
         elif self.current_head is None:
             print('頭部の関節角が届いていないため記録を始めない', flush=True)
-            return
+            return False
         else:
             self.head_pose = list(self.current_head)
         self.object = self.measure_object()
+        return True
+
+    def begin(self):
         path = self.next_episode_dir()
         writer = rosbag2_py.SequentialWriter()
         writer.open(rosbag2_py.StorageOptions(uri=path, storage_id='mcap'), rosbag2_py.ConverterOptions('cdr', 'cdr'))
@@ -302,19 +315,20 @@ class EpisodeRecorder(Node):
             shutil.rmtree(path, ignore_errors=True)
             print(f'捨てた: {os.path.basename(path)}', flush=True)
             self.print_next()
-            return
+            return None
         missing = [n for n, _ in self.topics if counts.get(n, 0) == 0]
         if missing or duration < self.min_duration:
             shutil.rmtree(path, ignore_errors=True)
             print(f'保存せずに捨てた: {os.path.basename(path)} {duration:.1f}秒 届かなかったトピック {missing}', flush=True)
             self.print_next()
-            return
+            return None
         with open(os.path.join(path, 'episode.json'), 'w') as f:
             json.dump({'task': self.task, 'success': success,
                        'recorded_at': datetime.fromtimestamp(self.started).astimezone().isoformat(timespec='seconds'),
                        'head_pose': self.head_pose, 'duration': duration,
                        'counts': counts, 'object': self.object, 'object_size_cm': self.object_size, 'scene': self.scene,
-                       'snapshots': sorted(self.snapshots) + (['/tf_static'] if self.tf_static else [])},
+                       'snapshots': sorted(self.snapshots) + (['/tf_static'] if self.tf_static else []),
+                       **self.extra},
                       f, ensure_ascii=False, indent=1)
         self.last_saved = path
         rates = ' '.join(f'{n.split("/")[1]}:{counts.get(n, 0) / duration:.1f}Hz' for n, _ in self.topics)
@@ -324,6 +338,7 @@ class EpisodeRecorder(Node):
         if missing_snapshots or not self.tf_static:
             print(f'  届いていない: {missing_snapshots + ([] if self.tf_static else ["/tf_static"])}', flush=True)
         self.print_next()
+        return path
 
     def keyboard(self):
         print(f'保存先 {self.root}\n指示文「{self.task}」 測る物 {self.object_queries or "(測らない)"} 場面のメモ「{self.scene}」\n{HELP}', flush=True)

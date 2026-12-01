@@ -21,12 +21,17 @@ CAMERAS = {
     'wrist': '/camera/camera/color/image_raw/compressed',
 }
 STATE_TOPIC = '/joint_states'
+# テレオペの記録はリーダーの角度。自動で集めた記録はepisode.jsonのaction_topic(コントローラの目標とグリッパーへの指令)。
 ACTION_TOPIC = '/leader/joint_states'
+
+
+def action_topic(path):
+    return json.loads((path / 'episode.json').read_text()).get('action_topic', ACTION_TOPIC)
 
 
 def read_episode(path, typestore):
     images = {name: [] for name in CAMERAS}
-    joints = {STATE_TOPIC: [], ACTION_TOPIC: []}
+    joints = {STATE_TOPIC: [], action_topic(path): []}
     topic_to_camera = {topic: name for name, topic in CAMERAS.items()}
     with AnyReader([path], default_typestore=typestore) as reader:
         for conn, t, raw in reader.messages():
@@ -108,10 +113,11 @@ def main():
             print(f'{path.name}: 届いていないトピックがあるため飛ばす')
             continue
         grid, data = result
+        action = action_topic(path)
         for k in range(len(grid)):
             frame = {
                 'observation.state': data[STATE_TOPIC][k].astype(np.float32),
-                'action': data[ACTION_TOPIC][k].astype(np.float32),
+                'action': data[action][k].astype(np.float32),
                 'task': task,
             }
             for name in CAMERAS:

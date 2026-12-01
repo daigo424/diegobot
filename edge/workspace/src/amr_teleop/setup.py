@@ -27,6 +27,7 @@ setup(
             'check_arm = amr_teleop.check_arm:main',
             'head_slider = amr_teleop.head_slider:main',
             'policy_runner = amr_teleop.policy_runner:main',
+            'auto_collect = amr_teleop.auto_collect:main',
         ],
     },
 )
