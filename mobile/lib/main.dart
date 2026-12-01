@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import 'services/settings_service.dart';
 import 'ui/provisioning_screen.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SettingsService.instance.load();
   runApp(const DiegoctlApp());
 }
 

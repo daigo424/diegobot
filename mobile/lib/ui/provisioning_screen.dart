@@ -3,7 +3,7 @@ import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../services/ble_provisioning_service.dart';
-import 'joystick_screen.dart';
+import 'home_screen.dart';
 
 class ProvisioningScreen extends StatefulWidget {
   const ProvisioningScreen({super.key});
@@ -41,7 +41,7 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
     if (state.status == ProvisioningStatus.connected && !_navigated) {
       _navigated = true;
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const JoystickScreen()),
+        MaterialPageRoute(builder: (_) => const HomeScreen()),
       );
     }
   }
@@ -77,10 +77,10 @@ class _ProvisioningScreenState extends State<ProvisioningScreen> {
                 const Text('ロボットを探しています...'),
                 const SizedBox(height: 24),
                 // ロボットが既にWi-Fi接続済みだとBLEアドバタイズが休止されスキャンに出てこないため、
-                // その場合に備えてBLEプロビジョニングを経由せず直接ジョイスティック画面へ進めるようにする。
+                // その場合に備えてBLEプロビジョニングを経由せず直接操縦の画面へ進めるようにする。
                 TextButton(
                   onPressed: () => Navigator.of(context).pushReplacement(
-                    MaterialPageRoute(builder: (_) => const JoystickScreen()),
+                    MaterialPageRoute(builder: (_) => const HomeScreen()),
                   ),
                   child: const Text('スキップ (ロボットは既にWi-Fi接続済み)'),
                 ),
