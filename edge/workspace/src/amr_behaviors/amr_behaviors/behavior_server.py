@@ -139,6 +139,7 @@ class BehaviorServer(Node):
         self.busy = False
         self.sighting = None
         self.rejected = []
+        self.last_found = []
         self.lock = threading.Lock()
         self.tf_buffer = Buffer()
         # 検出を待つ間もTFを受け取り続けるため、専用ノード(node=None)を別スレッドで回す。
@@ -208,13 +209,22 @@ class BehaviorServer(Node):
     def execute_search(self, goal_handle):
         req, result = goal_handle.request, SearchObject.Result()
         self.arm_aside = self.head_arm_pose
+        name = req.target_name.strip()
         try:
-            obj, message = self.search(goal_handle, req.queries, req.color,
+            # 名前で指定されたときは色で絞らない(見分けは近づいてからVLMに任せ、色の判定で候補を落とさない)。
+            obj, message = self.search(goal_handle, req.queries, '' if name else req.color,
                                        lambda stage, heading: SearchObject.Feedback(stage=stage, heading=heading))
             result.message = message
             if obj is None:
                 result.error_code = SearchObject.Result.NOT_FOUND
                 goal_handle.abort()
+            elif name:
+                # 頭部カメラからは遠く小さく写り、名前の物かは見分けられない。見分けるのは近づく動作の手首カメラ。
+                result.error_code, result.object = SearchObject.Result.FOUND_UNIDENTIFIED, obj
+                result.candidates = self.last_found
+                result.message = (f'{len(self.last_found)} candidate(s) for "{name}" found but not identified '
+                                  f'from here; approach with the target_name to identify them')
+                goal_handle.succeed()
             else:
                 result.error_code, result.object = SearchObject.Result.SUCCESS, obj
                 goal_handle.succeed()
@@ -337,6 +347,7 @@ class BehaviorServer(Node):
                                             self.search_min_score)
             objects = [o for o in objects if not self.excluded(o, exclude)]
             if objects:
+                self.last_found = objects
                 self.remember(objects[0])
                 p = objects[0].position.point
                 return objects[0], f'found {objects[0].label} at ({p.x:.2f}, {p.y:.2f})'

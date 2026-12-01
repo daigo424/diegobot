@@ -319,7 +319,7 @@ class _CameraPanelState extends State<CameraPanel> {
         String two(int v) => v.toString().padLeft(2, '0');
         final time = '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
         if (_topic?.startsWith('/object_resolver/') ?? false) {
-          return Text('$timeに名前で見分けた結果  紫: 選んだ物 / 赤: VLMに見せた候補(#はVLMへの番号)', style: style);
+          return Text('$timeに見分けた結果  紫: 選んだ物 / 赤: VLMに見せた候補', style: style);
         }
         return Text('$timeに探した候補  OBB 緑: 向きあり / 黄: 向きが定まらない',
             style: style);
