@@ -349,7 +349,9 @@
     <parent link="wrist_link"/>
     <child link="gripper_link"/>
     <axis xyz="0 0 1"/>
-    <limit effort="10" velocity="10" lower="-2.74385" upper="2.84121"/>
+    <!-- 指を真下へ向けた時に手首カメラが車体側(後ろ)へ回り込まない側の半周。指はどちらからでも挟めるので、半周より少し広ければどの向きの物もつかめる。
+         下限はサーボの値の境目(0/4095、±π)の手前。 -->
+    <limit effort="10" velocity="10" lower="-3.05" upper="0.1745"/>
   </joint>
 
   <transmission name="wrist_roll_trans">
