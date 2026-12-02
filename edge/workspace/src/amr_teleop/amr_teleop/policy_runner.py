@@ -76,6 +76,7 @@ class PolicyRunner(Node):
         self.running = False
         self.switched = False
         self.cmd = None
+        self.stop_reason = None
         for name, topic in zip(self.camera_names, camera_topics):
             self.create_subscription(CompressedImage, topic, lambda msg, n=name: self.on_image(n, msg), qos_profile_sensor_data)
         self.create_subscription(JointState, '/joint_states', self.on_joint_states, qos_profile_sensor_data)
@@ -139,6 +140,7 @@ class PolicyRunner(Node):
             self.switched = True
         self.client.request({'reset': True})
         self.cmd = list(obs[0])
+        self.stop_reason = None
         print(f'動かしている(最長{self.max_duration:.0f}秒)', flush=True)
         self.run_loop(self.tick, self.max_velocity)
 
@@ -157,6 +159,7 @@ class PolicyRunner(Node):
                     break
             except (OSError, ConnectionError, KeyError) as e:
                 print(f'推論サーバーとのやり取りに失敗したので止めた: {e}', flush=True)
+                self.stop_reason = 'policy server'
                 break
             next_tick += period
             time.sleep(max(0.0, next_tick - time.monotonic()))
@@ -171,6 +174,7 @@ class PolicyRunner(Node):
         if obs is None:
             # 観測が途切れたまま古い画像で動かし続けないよう、その場で止める。
             print(f'{missing} が途切れたので止めた', flush=True)
+            self.stop_reason = missing
             return False
         state, images = obs
         reply = self.client.request({'state': state, 'task': self.task}, images)

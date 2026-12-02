@@ -28,6 +28,7 @@ setup(
             'head_slider = amr_teleop.head_slider:main',
             'policy_runner = amr_teleop.policy_runner:main',
             'auto_collect = amr_teleop.auto_collect:main',
+            'auto_eval = amr_teleop.auto_eval:main',
         ],
     },
 )
