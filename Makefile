@@ -221,8 +221,10 @@ vla-merge:
 
 # LeRobotデータセットdata/vla/lerobot/<DATASET>で学習し、data/vla/train/<JOB>に出す(ログはdata/vla/train_<JOB>.log)。
 # POLICY_TYPEはsmolvla(SmolVLAから学習、約3時間)かact。STEPSを空にすると、それぞれの既定(smolvla 20000・act 30000)。
+# EXCLUDE_EPISODES(例: "41" や "3,41")に挙げたエピソードは学習に使わない。
 POLICY_TYPE ?= smolvla
 STEPS       ?=
+EXCLUDE_EPISODES ?=
 JOB         ?= $(POLICY_TYPE)_$(DATASET)
 TRAIN_ARGS_smolvla = --policy.path=lerobot/smolvla_base --policy.empty_cameras=1 --batch_size=32 --steps=$(or $(STEPS),20000) \
   '--rename_map={"observation.images.head": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}'
@@ -233,6 +235,7 @@ vla-train:
 	$(VLA_BIN)lerobot-train $(TRAIN_ARGS_$(POLICY_TYPE)) \
 	  --dataset.repo_id=diegobot/$(DATASET) --dataset.root=data/vla/lerobot/$(DATASET) --dataset.image_transforms.enable=true \
 	  --policy.device=cuda --policy.push_to_hub=false --wandb.enable=false \
+	  $(if $(EXCLUDE_EPISODES),--dataset.exclude_episodes='[$(EXCLUDE_EPISODES)]') \
 	  --output_dir=data/vla/train/$(JOB) --job_name=$(JOB) 2>&1 | tee data/vla/train_$(JOB).log
 
 # シミュレーター(Isaac Lab)の記録(HDF5)を画面で再生し、頭部|手首カメラの動画もdata/vla/isaac/videosに保存する。
