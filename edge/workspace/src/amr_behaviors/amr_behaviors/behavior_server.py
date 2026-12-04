@@ -6,7 +6,7 @@ import time
 import cv2
 import numpy as np
 import rclpy
-from amr_interfaces.action import ApproachObject, SearchObject
+from amr_interfaces.action import ApproachObject, BackUp, SearchObject
 from amr_interfaces.srv import FindObjects, ResolveObject
 from amr_interfaces.msg import DetectedObject
 from amr_manipulation.ros_util import call, find_objects, move_joints, resolve_object
@@ -55,7 +55,7 @@ def yaw_of(q):
 
 
 class BehaviorServer(Node):
-    """車体の動き(その場の回転・前進)とアーム・カメラを組み合わせた、探す・近づく動作。"""
+    """車体の動き(その場の回転・前進)とアーム・カメラを組み合わせた、探す・近づく動作と、まっすぐ下がる動作。"""
 
     def __init__(self):
         super().__init__('behavior_server')
@@ -108,6 +108,9 @@ class BehaviorServer(Node):
         self.half_width = p('half_width', 0.17).value
         self.stop_distance = p('stop_distance', 0.12).value
         self.max_drive = p('max_drive', 1.5).value
+        self.back_x = p('back_x', 0.2).value
+        self.back_up_distance = p('back_up_distance', 0.1).value
+        self.max_back_up = p('max_back_up', 0.3).value
         self.sighting_max_age = p('sighting_max_age', 600.0).value
         self.sighting_max_offset = p('sighting_max_offset', 0.2).value
         # 探す・物を見続けるカメラ。headなら頭部のパン・チルトで見回し、アームはhead_arm_poseでよけておく。
@@ -169,6 +172,8 @@ class BehaviorServer(Node):
         ActionServer(self, SearchObject, '~/search', self.execute_search, goal_callback=self.on_goal,
                      cancel_callback=cancel, callback_group=group)
         ActionServer(self, ApproachObject, '~/approach', self.execute_approach, goal_callback=self.on_goal,
+                     cancel_callback=cancel, callback_group=group)
+        ActionServer(self, BackUp, '~/back_up', self.execute_back_up, goal_callback=self.on_goal,
                      cancel_callback=cancel, callback_group=group)
 
     def on_odom(self, msg):
@@ -563,7 +568,7 @@ class BehaviorServer(Node):
                 speed = min(self.turn_speed, max(self.min_turn_speed, 1.5 * abs(heading)))
                 self.publish(0.0, math.copysign(speed, heading))
             else:
-                if remaining > 0 and self.obstacle_ahead():
+                if remaining > 0 and self.obstacle(forward=True):
                     raise Failed(ApproachObject.Result.DRIVE_FAILED, 'obstacle ahead')
                 speed = min(self.drive_speed, max(self.min_drive_speed, 1.5 * abs(remaining)))
                 self.publish(math.copysign(speed, remaining), self.steer_gain * heading)
@@ -712,6 +717,54 @@ class BehaviorServer(Node):
             return None
         return p.point.x, p.point.y, p.point.z
 
+    # --- 下がる ---
+
+    def execute_back_up(self, goal_handle):
+        result = BackUp.Result()
+        distance = goal_handle.request.distance or self.back_up_distance
+        try:
+            if abs(distance) > self.max_back_up:
+                raise Failed(BackUp.Result.DRIVE_FAILED, f'{abs(distance):.2f} m is more than {self.max_back_up} m')
+            self.drive_straight(goal_handle, -distance, result)
+            result.error_code = BackUp.Result.SUCCESS
+            result.message = f'moved {"back" if distance > 0 else "forward"} {abs(result.traveled):.2f} m'
+            goal_handle.succeed()
+        except Canceled as e:
+            result.error_code, result.message = BackUp.Result.CANCELED, str(e)
+            goal_handle.canceled()
+        except Failed as e:
+            result.error_code, result.message = e.code, f'{e} after {abs(result.traveled):.2f} m'
+            goal_handle.abort()
+        finally:
+            self.stop()
+            self.busy = False
+        return result
+
+    def drive_straight(self, goal_handle, distance, result):
+        """今の向きを保ったまま、distanceだけまっすぐ進む(負なら下がる)。動いた距離はresult.traveledへ下がる向きを正で書く。"""
+        x0, y0, yaw0 = self.current_pose()
+        sign = math.copysign(1.0, distance)
+        deadline = time.time() + abs(distance) / self.min_drive_speed + 5.0
+        self.get_logger().info(f'driving straight {distance:+.3f} m')
+        while True:
+            self.check_cancel(goal_handle)
+            x, y, yaw = self.current_pose()
+            traveled = (x - x0) * math.cos(yaw0) + (y - y0) * math.sin(yaw0)
+            result.traveled = -traveled
+            remaining = distance - traveled
+            goal_handle.publish_feedback(BackUp.Feedback(remaining=float(abs(remaining))))
+            if sign * remaining <= self.distance_tolerance:
+                break
+            if time.time() > deadline:
+                raise Failed(BackUp.Result.DRIVE_FAILED, 'timed out')
+            if self.obstacle(forward=sign > 0):
+                raise Failed(BackUp.Result.BLOCKED, f'obstacle {"ahead" if sign > 0 else "behind"}')
+            speed = min(self.drive_speed, max(self.min_drive_speed, 1.5 * abs(remaining)))
+            yaw_error = math.atan2(math.sin(yaw0 - yaw), math.cos(yaw0 - yaw))
+            self.publish(sign * speed, self.steer_gain * yaw_error)
+            time.sleep(0.05)
+        self.stop()
+
     # --- 車体とアームの低レベルの動き ---
 
     def arm_to(self, joints):
@@ -720,7 +773,7 @@ class BehaviorServer(Node):
         if code != MoveItErrorCodes.SUCCESS:
             raise Failed(SearchObject.Result.FAILED, f'arm move failed (MoveIt error code {code})')
 
-    def obstacle_ahead(self):
+    def obstacle(self, forward):
         # LiDARの高さ(天板の上)より低い物は見えないので、壁や家具など背の高い物だけ止まれる。
         scan = self.scan
         if scan is None or (self.get_clock().now() - Time.from_msg(scan.header.stamp)).nanoseconds > 1e9:
@@ -729,7 +782,9 @@ class BehaviorServer(Node):
         a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
         ok = np.isfinite(r) & (r > scan.range_min)
         x, y = r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
-        return bool(np.any((x > self.front_x) & (x < self.front_x + self.stop_distance) & (np.abs(y) < self.half_width)))
+        ahead = (x > self.front_x) & (x < self.front_x + self.stop_distance) if forward else \
+            (x < -self.back_x) & (x > -self.back_x - self.stop_distance)
+        return bool(np.any(ahead & (np.abs(y) < self.half_width)))
 
     def current_pose(self):
         odom = self.odom

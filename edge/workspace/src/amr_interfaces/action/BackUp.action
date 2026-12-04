@@ -1,0 +1,14 @@
+# 下がる距離[m]。0なら既定値。負なら前へ出る(下がった分を戻すとき)。
+float32 distance
+---
+uint8 SUCCESS=0
+# 進む向きのすぐ近くに物があり、動かなかった・途中で止まった
+uint8 BLOCKED=1
+uint8 DRIVE_FAILED=2
+uint8 CANCELED=3
+uint8 error_code
+string message
+# 実際に動いた距離[m](下がった向きが正)
+float32 traveled
+---
+float32 remaining

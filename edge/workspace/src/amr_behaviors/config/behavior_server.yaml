@@ -92,9 +92,13 @@ behavior_server:
     min_drive_speed: 0.03  # m/s
     steer_gain: 1.5
     distance_tolerance: 0.015  # m
-    # 前進中、車体の前端(front_x)からstop_distance以内、幅half_width以内にLiDARの点があれば止まる。
+    # 前進中は車体の前端(front_x)から、下がる間は後端(back_x)から、stop_distance以内・幅half_width以内にLiDARの点があれば止まる。
     front_x: 0.079  # m
+    back_x: 0.2  # m
     half_width: 0.17  # m
     stop_distance: 0.12  # m
     # 1回の近づく動作で走る距離の上限。誤った位置で遠くへ走り出さないため。
     max_drive: 1.5  # m
+    # 近すぎてつかめない物から離れるため、まっすぐ下がる動作の既定の距離と上限。
+    back_up_distance: 0.1  # m
+    max_back_up: 0.3  # m

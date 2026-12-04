@@ -15,6 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   action/PlaceObject.action
   action/SearchObject.action
   action/ApproachObject.action
+  action/BackUp.action
   DEPENDENCIES geometry_msgs vision_msgs sensor_msgs
 )
 
