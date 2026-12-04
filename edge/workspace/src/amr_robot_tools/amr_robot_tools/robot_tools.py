@@ -5,7 +5,7 @@ import time
 
 import rclpy
 import uvicorn
-from amr_interfaces.action import ApproachObject, PickObject, PlaceObject, SearchObject
+from amr_interfaces.action import ApproachObject, BackUp, PickObject, PlaceObject, SearchObject
 from amr_interfaces.msg import DetectedObject
 from amr_manipulation.ros_util import send
 from fastapi import Depends, FastAPI, HTTPException
@@ -38,6 +38,10 @@ class Target(BaseModel):
 class PlaceRequest(BaseModel):
     release_here: bool = Field(False, description='Just open the gripper where the arm is, instead of putting the '
                                                   'object down on the floor in front of the robot.')
+
+
+class BackUpRequest(BaseModel):
+    distance_m: float = Field(0.1, gt=0.0, le=0.3, description='How far to move back in meters.')
 
 
 class ObjectInfo(BaseModel):
@@ -111,6 +115,7 @@ class RobotToolsNode(Node):
             'approach': ActionClient(self, ApproachObject, '/behavior_server/approach', callback_group=group),
             'pick': ActionClient(self, PickObject, '/manipulator/pick', callback_group=group),
             'place': ActionClient(self, PlaceObject, '/manipulator/place', callback_group=group),
+            'back_up': ActionClient(self, BackUp, '/behavior_server/back_up', callback_group=group),
         }
         self.lock = threading.Lock()
         self.held = None
@@ -185,8 +190,10 @@ def create_app(node, api_key):
         return reply(status, message, result, with_color=not req.target_name)
 
     @app.post('/pick', response_model=ActionResult, operation_id='pick', dependencies=[Depends(authorize)],
-              summary='Pick up an object that is within reach in front of the robot. If it returns OUT_OF_REACH, '
-                      'call approach first.')
+              summary='Pick up an object that is within reach in front of the robot. If it returns OUT_OF_REACH or '
+                      'NOT_FOUND although the object should be right in front (e.g. right after approach), it may be '
+                      'too close to the robot: call back_up once, then pick again with the same arguments. If that '
+                      'still fails, call approach and then pick.')
     def pick(req: Target):
         target = node.target.take()
         goal = PickObject.Goal(queries=req.queries, color=req.color, target_name=req.target_name,
@@ -194,7 +201,16 @@ def create_app(node, api_key):
         status, message, result = node.run('pick', PickObject, goal)
         if status == 'SUCCESS':
             node.holding, node.held = True, object_info(result.object, not req.target_name)
+        elif target is not None and status in ('OUT_OF_REACH', 'NOT_FOUND'):
+            # 下がってからつかみ直すときも、近づく動作が見分けた物をつかむ。
+            node.target.keep(target)
         return reply(status, message, result, with_color=not req.target_name)
+
+    @app.post('/back_up', response_model=ActionResult, operation_id='back_up', dependencies=[Depends(authorize)],
+              summary='Move the robot straight back without turning, to get away from an object that is too close '
+                      'to pick. It stops with BLOCKED if something is right behind the robot.')
+    def back_up(req: BackUpRequest):
+        return reply(*node.run('back_up', BackUp, BackUp.Goal(distance=req.distance_m)))
 
     @app.post('/place', response_model=ActionResult, operation_id='place', dependencies=[Depends(authorize)],
               summary='Put down the object being held on the floor in front of the robot, or just release it.')

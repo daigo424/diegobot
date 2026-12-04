@@ -115,3 +115,23 @@ def test_unidentified_candidates_are_counted():
     client = TestClient(create_app(FakeNode('FOUND_UNIDENTIFIED'), ''))
     res = client.post('/search', json={'queries': ['figurine'], 'target_name': 'ハチワレ'}).json()
     assert res['success'] is False and res['candidate_count'] == 2
+
+
+@pytest.mark.parametrize('status', ['OUT_OF_REACH', 'NOT_FOUND'])
+def test_target_is_kept_for_picking_again_after_backing_up(status):
+    node = FakeNode()
+    client = TestClient(create_app(node, ''))
+    client.post('/approach', json={'queries': ['block']})
+    node.status = status
+    client.post('/pick', json={'queries': ['block']})
+    node.status = 'SUCCESS'
+    res = client.post('/back_up', json={}).json()
+    assert res['success'] is True and node.calls[-1][1].distance == pytest.approx(0.1)
+    client.post('/pick', json={'queries': ['block']})
+    assert node.calls[-1][1].target_object.position.header.frame_id == 'odom'
+
+
+def test_back_up_distance_is_limited():
+    client = TestClient(create_app(FakeNode(), ''))
+    assert client.post('/back_up', json={'distance_m': 0.5}).status_code == 422
+    assert client.post('/back_up', json={'distance_m': -0.1}).status_code == 422
