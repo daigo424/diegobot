@@ -14,8 +14,10 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
 from sensor_msgs.msg import CompressedImage, JointState
 from std_msgs.msg import Float64MultiArray, String
+from tf2_ros import Buffer, TransformListener
 
 from amr_teleop.arm_control import joint_limits, move_head, switch_request
 
@@ -66,7 +68,18 @@ class PolicyRunner(Node):
         self.home_pose = p('home_pose', [0.0, -1.6, 1.33, 1.39, -1.46, 0.0])
         self.teleop_controller = p('teleop_controller', 'arm_teleop_controller')
         self.normal_controllers = p('normal_controllers', ['arm_group_controller', 'grip_group_controller'])
+        # 学習した記録は持ち上げた所で終わり、その後の動きを知らない。持ち上げたらそこで止めて保持する。
+        self.stop_when_lifted = p('stop_when_lifted', True)
+        # 閉じる指令より実際のグリッパーがgrip_gap以上開いたまま止まっていれば、物を挟んでいる(物の幅に依らない。
+        # 空で閉じると指令との差は小さく、開く途中や半開きでは指令の方が開いている)。
+        self.grip_gap = p('grip_gap', 0.15)
+        # 指先(gripper_frame_link)が床からこれより高ければ持ち上げた。
+        self.lift_height = p('lift_height', 0.04)
+        self.lifted_time = p('lifted_time', 0.5)
+        self.floor_z = p('floor_z', -0.00945)
         self.client = PolicyClient(p('host', '127.0.0.1'), p('port', 5555))
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
 
         self.lock = threading.Lock()
         self.images = {}
@@ -77,6 +90,8 @@ class PolicyRunner(Node):
         self.switched = False
         self.cmd = None
         self.stop_reason = None
+        self.lifted_since = None
+        self.lifted_stop = False
         for name, topic in zip(self.camera_names, camera_topics):
             self.create_subscription(CompressedImage, topic, lambda msg, n=name: self.on_image(n, msg), qos_profile_sensor_data)
         self.create_subscription(JointState, '/joint_states', self.on_joint_states, qos_profile_sensor_data)
@@ -99,6 +114,34 @@ class PolicyRunner(Node):
 
     def on_description(self, msg):
         self.limits = joint_limits(msg.data, self.joints)
+
+    def gripper(self):
+        with self.lock:
+            return None if self.follower is None else self.follower[self.joints.index('gripper')]
+
+    def holding(self):
+        with self.lock:
+            if self.follower is None or self.cmd is None:
+                return False
+            index = self.joints.index('gripper')
+            return self.follower[index] - self.cmd[index] > self.grip_gap
+
+    def fingertip_height(self):
+        try:
+            t = self.tf_buffer.lookup_transform('base_link', 'gripper_frame_link', Time())
+        except Exception:  # noqa: BLE001
+            return None
+        return t.transform.translation.z - self.floor_z
+
+    def lifted(self):
+        """物を挟んで持ち上げた状態がlifted_time続いたか。"""
+        height = self.fingertip_height()
+        if not (self.holding() and height is not None and height > self.lift_height):
+            self.lifted_since = None
+            return False
+        if self.lifted_since is None:
+            self.lifted_since = time.monotonic()
+        return time.monotonic() - self.lifted_since >= self.lifted_time
 
     def call_switch(self, activate, deactivate):
         if not self.switch.wait_for_service(timeout_sec=3.0):
@@ -141,6 +184,8 @@ class PolicyRunner(Node):
         self.client.request({'reset': True})
         self.cmd = list(obs[0])
         self.stop_reason = None
+        self.lifted_since = None
+        self.lifted_stop = False
         print(f'動かしている(最長{self.max_duration:.0f}秒)', flush=True)
         self.run_loop(self.tick, self.max_velocity)
 
@@ -175,6 +220,10 @@ class PolicyRunner(Node):
             # 観測が途切れたまま古い画像で動かし続けないよう、その場で止める。
             print(f'{missing} が途切れたので止めた', flush=True)
             self.stop_reason = missing
+            return False
+        if self.stop_when_lifted and self.lifted():
+            print('持ち上げたので止めた', flush=True)
+            self.lifted_stop = True
             return False
         state, images = obs
         reply = self.client.request({'state': state, 'task': self.task}, images)
