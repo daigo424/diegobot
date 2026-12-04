@@ -5,6 +5,7 @@
 """
 import copy
 import math
+import os
 import random
 import sys
 import threading
@@ -25,6 +26,7 @@ from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 
+from amr_teleop.collect_video import CollectVideo
 from amr_teleop.record_episodes import EpisodeRecorder
 
 ACTION_TOPIC = '/auto_collect/action'
@@ -44,6 +46,7 @@ class AutoCollector(Node):
         super().__init__('auto_collect')
         p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
         self.recorder = recorder
+        self.video = None
         self.count = p('count', 50)
         # 頭部カメラで測るのと同じ言い方でつかむ。
         self.queries = recorder.object_queries
@@ -120,6 +123,15 @@ class AutoCollector(Node):
         msg.header.stamp = self.get_clock().now().to_msg()
         self.action_pub.publish(msg)
 
+    def show(self, status):
+        if self.video is not None:
+            self.video.set_status(status)
+
+    def show_progress(self, saved, failed):
+        if self.video is not None:
+            episode = os.path.basename(self.recorder.next_episode_dir())
+            self.video.set_progress(f'saved {saved}/{self.count}  failed {failed}  next {episode}')
+
     # --- 動作 ---
 
     def move_arm(self, pose, name):
@@ -130,6 +142,7 @@ class AutoCollector(Node):
         return code == MoveItErrorCodes.SUCCESS
 
     def go_home(self):
+        self.show('home')
         if not self.move_arm(self.home_pose, '始める姿勢'):
             return False
         goal = GripperCommand.Goal()
@@ -175,6 +188,7 @@ class AutoCollector(Node):
     def measure(self):
         """アームを頭部カメラの視界からよけて積み木を測る。測り直してもだめなら(None, 理由)。"""
         self.target_from_placed = False
+        self.show('measure with head camera')
         if not self.move_arm(self.view_pose, '頭部カメラの視界からよける姿勢'):
             return None, 'アームをよけられない'
         reason = ''
@@ -215,6 +229,8 @@ class AutoCollector(Node):
     def on_pick_feedback(self, msg):
         stage = msg.feedback.stage
         self.stages.append([stage, round(time.time(), 3)])
+        recording = self.recorder.writer is not None or stage == 'opening'
+        self.show(f'pick: {stage}' + ('  [REC]' if recording and stage != 'retreating' else ''))
         if stage == 'opening':
             self.gripper_target = self.gripper_open
             self.recorder.begin()
@@ -235,6 +251,7 @@ class AutoCollector(Node):
                                                               target.obb_pose.pose.position.y,
                                                               target.obb_pose.pose.position.z)]},
         }
+        self.show('pick: start')
         if not self.pick.wait_for_server(timeout_sec=3.0):
             raise RuntimeError('/manipulator/pick がない(make manipulationを起動する)')
         handle = wait_future(self.pick.send_goal_async(goal, feedback_callback=self.on_pick_feedback), 10.0)
@@ -252,6 +269,7 @@ class AutoCollector(Node):
         for _ in range(5):
             x, y, yaw = self.random_pose()
             goal = PlaceObject.Goal(use_yaw=True, yaw=yaw, check_regrasp=True)
+            self.show(f'place at x={x:.3f} y={y:.3f} yaw={math.degrees(yaw):+.0f}deg')
             goal.position = PointStamped()
             goal.position.header.frame_id = 'base_link'
             goal.position.point.x, goal.position.point.y, goal.position.point.z = x, y, self.floor_z
@@ -272,15 +290,19 @@ class AutoCollector(Node):
 
     def ask(self, text):
         print(f'{text} 直したらEnter、やめるならq+Enter', flush=True)
+        self.show('WAITING FOR HUMAN')
         return sys.stdin.readline().strip().lower() != 'q'
 
     def loop(self):
         print(f'積み木を車体の前(x {self.x_range[0]:.2f}〜{self.x_range[1]:.2f}・y {self.y_range[0]:.2f}〜'
               f'{self.y_range[1]:.2f}m)に置いてEnter。{self.count}本保存したら止まる。Ctrl+Cで中断', flush=True)
+        self.show('WAITING FOR HUMAN (place the block)')
         if not sys.stdin.readline():
             return
         failures = 0
         saved = 0
+        failed_total = 0
+        self.show_progress(saved, failed_total)
         while saved < self.count and rclpy.ok():
             target, message = self.measure()
             if not self.go_home():
@@ -300,10 +322,13 @@ class AutoCollector(Node):
                 saved += 1
                 failures = 0
                 self.placed = None
+                self.show_progress(saved, failed_total)
                 print(f'成功 {saved}/{self.count}(持ち上げた後に失敗した: {message}。置かずに続ける)', flush=True)
                 continue
             if code != PickObject.Result.SUCCESS:
                 failures += 1
+                failed_total += 1
+                self.show_progress(saved, failed_total)
                 print(f'つかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
                 # 失敗でずれた積み木は、置いた位置と違う所にある。
                 self.placed = None
@@ -314,11 +339,13 @@ class AutoCollector(Node):
                 continue
             failures = 0
             saved += 1
+            self.show_progress(saved, failed_total)
             print(f'成功 {saved}/{self.count}', flush=True)
             if not self.run_place():
                 if not self.ask('置けなかった。積み木を手で範囲に置き直す。'):
                     return
                 self.placed = None
+        self.show('done')
         print(f'{saved}本保存した', flush=True)
 
 
@@ -331,9 +358,13 @@ def main():
         Parameter('extra_types', value=['control_msgs/msg/JointTrajectoryControllerState']),
     ])
     node = AutoCollector(recorder)
+    dataset = os.path.basename(recorder.root)
+    node.video = CollectVideo(f'auto_collect  dataset={dataset}  task="{recorder.task}"',
+                              os.path.join('/data/vla/collect_videos', dataset))
     executor = MultiThreadedExecutor()
     executor.add_node(recorder)
     executor.add_node(node)
+    executor.add_node(node.video)
     spin = threading.Thread(target=executor.spin, daemon=True)
     spin.start()
     try:
@@ -345,6 +376,8 @@ def main():
     finally:
         if recorder.writer is not None:
             recorder.stop(keep=False)
+        node.video.close()
+        node.video.destroy_node()
         node.destroy_node()
         recorder.destroy_node()
         rclpy.try_shutdown()

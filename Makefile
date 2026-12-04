@@ -152,11 +152,12 @@ record-vla:
 # MoveItのつかむ・置く動作で、積み木をランダムな場所・向きに置いてはつかむのを繰り返し、つかむ所をCOUNT本記録する。
 # 記録の形・保存先・DATASET/TASK/OBJECT/SCENE/HEAD_POSEはmake record-vlaと同じ(OBJECTは必須で、つかむ物の言い方にも使う)。
 # 先にmake perceptionとmake manipulationを起動しておく。Ctrl+Cで中断。
+# 記録の間の頭部|手首カメラを、データセット名・何本目か・段階を書き込んだmp4でdata/vla/collect_videos/<DATASET>/に残す。
 COUNT ?= 50
 collect-vla:
 	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make collect-vla TASK="Pick up the block" OBJECT="blue block")))
 	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="blue block")))
-	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop auto_collect --ros-args -p dataset:=$(DATASET) -p task:='$(TASK)' -p object:='$(OBJECT)' -p scene:='$(SCENE)' -p count:=$(COUNT) $(if $(HEAD_POSE),-p head_pose:=[$(HEAD_POSE)])"
+	$(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop auto_collect --ros-args -p dataset:=$(DATASET) -p task:='$(TASK)' -p object:='$(OBJECT)' -p scene:='$(SCENE)' -p count:=$(COUNT) $(if $(HEAD_POSE),-p head_pose:=[$(HEAD_POSE)])"
 
 # make record-vlaで記録したデータセットの一覧(DATASETを渡すとそのエピソードの一覧)。日時・本数・物・メモを出す。
 # lessで開く(画面に収まればそのまま出す。長ければスクロール、/で検索、qで抜ける)。
