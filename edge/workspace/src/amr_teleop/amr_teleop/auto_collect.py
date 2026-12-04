@@ -251,7 +251,7 @@ class AutoCollector(Node):
     def run_place(self):
         for _ in range(5):
             x, y, yaw = self.random_pose()
-            goal = PlaceObject.Goal(use_yaw=True, yaw=yaw)
+            goal = PlaceObject.Goal(use_yaw=True, yaw=yaw, check_regrasp=True)
             goal.position = PointStamped()
             goal.position.header.frame_id = 'base_link'
             goal.position.point.x, goal.position.point.y, goal.position.point.z = x, y, self.floor_z

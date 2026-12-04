@@ -97,6 +97,9 @@ class Manipulator(Node):
         self.floor_z = p('floor_z', -0.00945).value
         self.default_place = p('default_place', [0.18, 0.0]).value
         self.place_clearance = p('place_clearance', 0.005).value
+        # 置いた物をカメラで測ると、置いた所より手前に・向きがずれて見える。つかみ直せるかはこの分ずらしても確かめる。
+        self.regrasp_margin = p('regrasp_margin', 0.02).value
+        self.regrasp_yaw = np.radians(p('regrasp_yaw_deg', 10.0).value)
         # MoveItの場面に置く床の上面の、floor_zからの下げ幅。車輪の接地面や床すれすれの指先を当たりとしない。
         self.floor_margin = p('floor_margin', 0.003).value
         self.gripper_joint = p('gripper_joint', 'gripper').value
@@ -406,6 +409,8 @@ class Manipulator(Node):
                 plan = self.plan_vertical(line, z, rolls)
                 if plan is None:
                     raise ArmFailed('out_of_reach', f'({line[0]:.2f}, {line[1]:.2f}) is out of reach')
+                if req.check_regrasp and req.use_yaw:
+                    self.check_regrasp(line, surface + held, self.place_yaw(req))
                 self.stage(goal_handle, PlaceObject, 'approaching')
                 try:
                     self.move_to(plan['above'])
@@ -432,6 +437,16 @@ class Manipulator(Node):
         finally:
             self.busy = False
         return result
+
+    def check_regrasp(self, line, tool_z, yaw):
+        """置いた物を、つかむ動作と同じ高さ・ひねりの選び方で真上からつかめるか確かめる。"""
+        z = max(tool_z, self.min_tool_z)
+        for dx in (0.0, -self.regrasp_margin):
+            xy = (line[0] + dx, line[1])
+            for dyaw in (0.0, -self.regrasp_yaw, self.regrasp_yaw):
+                if self.plan_vertical(xy, z, self.roll_for_yaw(yaw + dyaw, xy, z)) is None:
+                    raise ArmFailed('out_of_reach', f'({line[0]:.2f}, {line[1]:.2f}) cannot be picked again '
+                                                    f'(checked at x{dx:+.2f}, yaw {np.degrees(dyaw):+.0f} deg)')
 
     def place_target(self, position):
         """置く位置を(base_linkでの水平位置, 面の高さ)で返す。frame_idが空なら車体の前の床。"""
