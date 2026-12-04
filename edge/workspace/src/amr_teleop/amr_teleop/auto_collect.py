@@ -3,6 +3,7 @@
 記録の形はrecord_episodesと同じ。アクションはリーダーの角度の代わりに、アームのコントローラの目標と
 グリッパーへの指令を/auto_collect/actionに出して記録する。
 """
+import copy
 import math
 import random
 import sys
@@ -11,9 +12,12 @@ import time
 
 import rclpy
 from amr_interfaces.action import PickObject, PlaceObject
+from amr_manipulation.ros_util import move_joints
 from control_msgs.action import FollowJointTrajectory, GripperCommand
 from control_msgs.msg import JointTrajectoryControllerState
 from geometry_msgs.msg import PointStamped
+from moveit_msgs.action import MoveGroup
+from moveit_msgs.msg import MoveItErrorCodes
 from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -21,7 +25,6 @@ from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 
-from amr_teleop.arm_control import move_head
 from amr_teleop.record_episodes import EpisodeRecorder
 
 ACTION_TOPIC = '/auto_collect/action'
@@ -54,6 +57,18 @@ class AutoCollector(Node):
         self.chassis_front_x = p('chassis_front_x', 0.069)
         self.block_size = p('block_size', [0.06, 0.03])
         self.jaw_room = p('jaw_room', 0.012)
+        # 積み木の手前の端を車体からこれだけ離す。近いと手前が車体の板の陰になり、頭部カメラで丸ごと測れない。
+        self.view_gap = p('view_gap', 0.02)
+        # 測った物がこの距離以内なら、直前に置いた積み木とみなす。
+        self.placed_gate = p('placed_gate', 0.03)
+        # 頭部カメラで測った大きさがこの範囲なら、寝た積み木を丸ごと測れたとみなす。一部しか測れないと向きを取り違え、
+        # 長い辺を挟もうとする。
+        self.long_range = p('long_range', [0.045, 0.08])
+        self.short_range = p('short_range', [0.02, 0.045])
+        self.max_height = p('max_height', 0.045)
+        self.measure_attempts = p('measure_attempts', 3)
+        # 頭部カメラで積み木を測る間、アームを視界からよける姿勢(manipulatorのhead_view_joints)。
+        self.view_pose = p('view_pose', [-0.6, -1.65, 1.4, 0.8519, -1.5708])
         self.floor_z = p('floor_z', -0.00945)
         # policy_runnerのhome_poseと同じ。ポリシーを動かす時と同じ姿勢から記録を始める。
         self.home_pose = p('home_pose', [0.0, -1.6, 1.33, 1.39, -1.46, 0.0])
@@ -67,9 +82,16 @@ class AutoCollector(Node):
         self.gripper_target = None
         self.gripper_now = None
         self.placed = None
+        # 前回の記録で最後に置いた位置・向き(x, y, yaw)。続きから始めるときに、測れなかったら使う。
+        initial = list(p('initial_placed', [0.0]))
+        if len(initial) == 3:
+            self.placed = {'x': initial[0], 'y': initial[1], 'yaw': initial[2], 'frame': 'base_link'}
         self.stages = []
+        self.lifted = False
+        self.target_from_placed = False
         self.pick = ActionClient(self, PickObject, '/manipulator/pick')
         self.place = ActionClient(self, PlaceObject, '/manipulator/place')
+        self.move_group = ActionClient(self, MoveGroup, '/move_action')
         self.arm = ActionClient(self, FollowJointTrajectory, '/arm_group_controller/follow_joint_trajectory')
         self.grip = ActionClient(self, GripperCommand, '/grip_group_controller/gripper_cmd')
         self.action_pub = self.create_publisher(JointState, ACTION_TOPIC, 10)
@@ -100,8 +122,15 @@ class AutoCollector(Node):
 
     # --- 動作 ---
 
+    def move_arm(self, pose, name):
+        code = move_joints(self.move_group, 'arm_group', ARM_JOINTS, dict(zip(ARM_JOINTS, pose[:5])), 0.5,
+                           execute_client=self.arm)
+        if code != MoveItErrorCodes.SUCCESS:
+            print(f'MoveItで{name}へ動かせなかった(error code {code})', flush=True)
+        return code == MoveItErrorCodes.SUCCESS
+
     def go_home(self):
-        if not move_head(self.arm, ARM_JOINTS, self.home_pose[:5], seconds=2.0):
+        if not self.move_arm(self.home_pose, '始める姿勢'):
             return False
         goal = GripperCommand.Goal()
         goal.command.position = float(self.home_pose[5])
@@ -117,13 +146,14 @@ class AutoCollector(Node):
             x, y, yaw = (self.rng.uniform(*r) for r in (self.x_range, self.y_range, self.yaw_range))
             reach_back = length / 2 * abs(math.cos(yaw)) + width / 2 * abs(math.sin(yaw))
             jaw_back = (width / 2 + self.jaw_room) * abs(math.sin(yaw))
-            if x - reach_back >= self.chassis_front_x + 0.002 and x - jaw_back >= self.chassis_front_x:
+            if x - reach_back >= self.chassis_front_x + self.view_gap and x - jaw_back >= self.chassis_front_x:
                 return x, y, yaw
 
     def target(self):
-        """頭部カメラで測った物のうち、置く範囲の近くにある確信度が一番高い物。"""
+        """頭部カメラで測った物のうち、置く範囲の近くにあり、寝た積み木らしい大きさの、確信度が一番高い物と、
+        見つからなければその理由。"""
         margin = 0.05
-        best = None
+        best, reason = None, '頭部カメラで範囲の中に見つからない'
         for o in self.recorder.found_objects:
             if not o.obb_valid or o.position.header.frame_id != 'base_link':
                 continue
@@ -131,9 +161,56 @@ class AutoCollector(Node):
             if not (self.x_range[0] - margin <= c.x <= self.x_range[1] + margin
                     and self.y_range[0] - margin <= c.y <= self.y_range[1] + margin):
                 continue
+            e = o.obb_extents
+            long, short = max(e.x, e.y), min(e.x, e.y)
+            if e.z > self.max_height or not (self.long_range[0] <= long <= self.long_range[1]
+                                             and self.short_range[0] <= short <= self.short_range[1]):
+                reason = (f'測った大きさが寝た積み木らしくない({long * 100:.1f}×{short * 100:.1f}×{e.z * 100:.1f}cm。'
+                          f'立っているか、一部しか測れていない)')
+                continue
             if best is None or o.score > best.score:
                 best = o
-        return best
+        return best, reason
+
+    def measure(self):
+        """アームを頭部カメラの視界からよけて積み木を測る。測り直してもだめなら(None, 理由)。"""
+        self.target_from_placed = False
+        if not self.move_arm(self.view_pose, '頭部カメラの視界からよける姿勢'):
+            return None, 'アームをよけられない'
+        reason = ''
+        for _ in range(self.measure_attempts):
+            if not self.recorder.prepare():
+                return None, '頭部を記録の向きにできない'
+            target, reason = self.target()
+            if target is not None:
+                return target, ''
+            print(f'測り直す({reason})', flush=True)
+        target = self.placed_target()
+        if target is not None:
+            print('丸ごと測れないため、直前に置いた位置・向きと積み木の寸法でつかむ', flush=True)
+            return target, ''
+        return None, reason
+
+    def placed_target(self, measured_position=False):
+        """頭部カメラで測った物が直前に置いた位置の近くにあれば、置いた位置(measured_positionなら測った位置)・
+        置いた向きと積み木の寸法に直した物。"""
+        if self.placed is None:
+            return None
+        near = [o for o in self.recorder.found_objects if o.obb_valid and o.position.header.frame_id == 'base_link'
+                and math.hypot(o.obb_pose.pose.position.x - self.placed['x'],
+                               o.obb_pose.pose.position.y - self.placed['y']) <= self.placed_gate]
+        if not near:
+            return None
+        target = copy.deepcopy(max(near, key=lambda o: o.score))
+        pose = target.obb_pose.pose
+        if not measured_position:
+            pose.position.x, pose.position.y = self.placed['x'], self.placed['y']
+        yaw = self.placed['yaw']
+        pose.orientation.x = pose.orientation.y = 0.0
+        pose.orientation.z, pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        target.obb_extents.x, target.obb_extents.y = self.block_size
+        self.target_from_placed = True
+        return target
 
     def on_pick_feedback(self, msg):
         stage = msg.feedback.stage
@@ -144,14 +221,15 @@ class AutoCollector(Node):
         elif stage == 'closing':
             self.gripper_target = self.gripper_close
         elif stage == 'retreating' and self.recorder.writer is not None:
-            self.recorder.stop(keep=True, success=True)
+            self.lifted = self.recorder.stop(keep=True, success=True) is not None
 
     def run_pick(self, target):
         goal = PickObject.Goal(queries=self.queries, color=self.color, target_object=target)
         self.stages = []
+        self.lifted = False
         self.recorder.extra = {
             'collector': 'auto_collect', 'action_topic': ACTION_TOPIC,
-            'placed': self.placed, 'stages': self.stages,
+            'placed': self.placed, 'stages': self.stages, 'target_from_placed': self.target_from_placed,
             'target': {'label': target.label, 'score': round(target.score, 3),
                        'obb_position': [round(v, 4) for v in (target.obb_pose.pose.position.x,
                                                               target.obb_pose.pose.position.y,
@@ -204,16 +282,26 @@ class AutoCollector(Node):
         failures = 0
         saved = 0
         while saved < self.count and rclpy.ok():
+            target, message = self.measure()
             if not self.go_home():
                 print('始める姿勢へ動かせなかったので止める', flush=True)
                 return
-            if not self.recorder.prepare():
-                return
-            target = self.target()
-            if target is None:
-                code, message = None, '頭部カメラで範囲の中に見つからない'
-            else:
+            self.lifted = False
+            code = None
+            if target is not None:
                 code, message = self.run_pick(target)
+                retry = None if self.target_from_placed else self.placed_target(measured_position=True)
+                if code == PickObject.Result.OUT_OF_REACH and retry is not None:
+                    # 測った向きだと手首のひねりが届かない・当たることがある。置いた向きなら置けた姿勢でつかめる。
+                    print(f'つかめなかった({message})。直前に置いた向きでつかみ直す', flush=True)
+                    code, message = self.run_pick(retry)
+            if self.lifted and code != PickObject.Result.SUCCESS:
+                # 持ち上げるまでは記録できている。失敗の後始末でグリッパーが開き積み木は落ちたので、置かずに次へ進む。
+                saved += 1
+                failures = 0
+                self.placed = None
+                print(f'成功 {saved}/{self.count}(持ち上げた後に失敗した: {message}。置かずに続ける)', flush=True)
+                continue
             if code != PickObject.Result.SUCCESS:
                 failures += 1
                 print(f'つかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)

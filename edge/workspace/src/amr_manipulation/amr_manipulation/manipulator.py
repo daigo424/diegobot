@@ -7,8 +7,11 @@ from amr_interfaces.action import PickObject, PlaceObject
 from amr_interfaces.srv import FindObjects
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory, GripperCommand
+from geometry_msgs.msg import Pose
 from moveit_msgs.action import MoveGroup
-from moveit_msgs.msg import MoveItErrorCodes
+from moveit_msgs.msg import CollisionObject, MoveItErrorCodes, PlanningScene, PlanningSceneWorld
+from moveit_msgs.srv import ApplyPlanningScene, GetStateValidity
+from shape_msgs.msg import SolidPrimitive
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration as RclDuration
@@ -22,7 +25,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from trajectory_msgs.msg import JointTrajectoryPoint
 import tf2_geometry_msgs  # noqa: F401  PointStamped・PoseStampedをBuffer.transformで変換できるよう登録する
 
-from amr_manipulation.ros_util import EXECUTION_ERRORS, call, find_objects, move_joints, send
+from amr_manipulation.ros_util import EXECUTION_ERRORS, call, find_objects, move_joints, send, with_goal_tolerance
 from amr_manipulation.top_down_ik import SideGraspIK, TopDownIK
 
 
@@ -94,6 +97,9 @@ class Manipulator(Node):
         self.floor_z = p('floor_z', -0.00945).value
         self.default_place = p('default_place', [0.18, 0.0]).value
         self.place_clearance = p('place_clearance', 0.005).value
+        # MoveItの場面に置く床の上面の、floor_zからの下げ幅。車輪の接地面や床すれすれの指先を当たりとしない。
+        self.floor_margin = p('floor_margin', 0.003).value
+        self.gripper_joint = p('gripper_joint', 'gripper').value
 
         group = ReentrantCallbackGroup()
         self.ik = None
@@ -111,6 +117,9 @@ class Manipulator(Node):
         self.head_find_client = self.create_client(FindObjects, p('head_find_service', '/head_object_finder/find').value,
                                                    callback_group=group)
         self.move_client = ActionClient(self, MoveGroup, '/move_action', callback_group=group)
+        self.validity_client = self.create_client(GetStateValidity, '/check_state_validity', callback_group=group)
+        self.scene_client = self.create_client(ApplyPlanningScene, '/apply_planning_scene', callback_group=group)
+        self.floor_added = False
         self.arm_client = ActionClient(self, FollowJointTrajectory,
                                        '/arm_group_controller/follow_joint_trajectory', callback_group=group)
         self.grip_client = ActionClient(self, GripperCommand, '/grip_group_controller/gripper_cmd',
@@ -165,7 +174,7 @@ class Manipulator(Node):
             if plan.get('side'):
                 self.move_side_linear(plan['start'], plan['end'], plan['pitch'], plan['direction'])
             else:
-                self.move_linear(plan['line'], plan['above_z'], plan['z'], plan.get('roll'))
+                self.follow(plan['down'], plan['step'])
             self.stage(goal_handle, PickObject, 'closing')
             if self.grip(self.gripper_close) <= self.empty_grip_position:
                 raise ArmFailed('grasp', 'gripper closed on nothing')
@@ -176,7 +185,7 @@ class Manipulator(Node):
                 end = np.asarray(plan['end'])
                 self.move_side_linear(end, end + [0.0, 0.0, self.side_lift], plan['pitch'], plan['direction'])
             else:
-                self.move_linear(plan['line'], plan['z'], plan['z'] + self.lift_height, plan.get('roll'))
+                self.follow(plan['up'], plan['step'])
             self.stage(goal_handle, PickObject, 'retreating')
             self.move_to(dict(zip(self.arm_joints, self.look_joints)))
             result.error_code = PickObject.Result.SUCCESS
@@ -297,8 +306,8 @@ class Manipulator(Node):
         if target.obb_valid and target.obb_extents.y > self.grip_width - 2.0 * self.grip_margin:
             raise ArmFailed('out_of_reach', f'the target is {target.obb_extents.y:.3f} m wide at its narrowest, '
                                             f'wider than the gripper opens')
-        roll = self.roll_across(target, (prior[0], prior[1]), z)
-        plan = self.plan_vertical((prior[0], prior[1]), z, roll)
+        rolls = self.roll_across(target, (prior[0], prior[1]), z)
+        plan = self.plan_vertical((prior[0], prior[1]), z, rolls)
         if plan is None:
             raise ArmFailed('out_of_reach', f'the target at ({prior[0]:.2f}, {prior[1]:.2f}) is out of reach')
         self.get_logger().info(f'grasping the given target at ({prior[0]:.3f}, {prior[1]:.3f}, {z:.3f})')
@@ -318,26 +327,23 @@ class Manipulator(Node):
         return out
 
     def roll_across(self, target, xy, z):
-        """指が閉じる向き(道具のx軸)を、物の短辺の向きに合わせる手首のひねり。向きが分からなければ既定のひねり。"""
+        """指が閉じる向き(道具のx軸)を、物の短辺の向きに合わせる手首のひねりの候補。向きが分からなければ既定のひねり。"""
         if not target.obb_valid or self.prior_yaw is None:
-            return self.grasp_roll
+            return [self.grasp_roll]
         return self.roll_for_yaw(self.prior_yaw, xy, z)
 
     def roll_for_yaw(self, yaw, xy, z):
-        """長辺がyawを向いた物の短辺の向きへ、指が閉じる向き(道具のx軸)を合わせる手首のひねり。"""
+        """長辺がyawを向いた物の短辺の向きへ、指が閉じる向き(道具のx軸)を合わせる手首のひねりの候補(ひねりの小さい順)。"""
         q = self.solve(xy, z)
         if q is None:
-            return self.grasp_roll
+            return [self.grasp_roll]
         x = self.ik.fk(q)[:2, 0]
-        # 指は左右どちらから閉じても挟めるため、ひねりの差は±90°以内に収める。
+        # 指は左右どちらから閉じても挟めるため、半回転違いのひねりも同じ物をつかめる。
         delta = (yaw + np.pi / 2 - np.arctan2(x[1], x[0]) + np.pi / 2) % np.pi - np.pi / 2
         lo, hi = self.ik.lower[self.roll_joint], self.ik.upper[self.roll_joint]
-        for roll in (self.grasp_roll + delta, self.grasp_roll + delta - np.pi, self.grasp_roll + delta + np.pi):
-            if lo + 0.02 <= roll <= hi - 0.02:
-                self.get_logger().info(f'turning the wrist by {np.degrees(roll - self.grasp_roll):.0f} deg '
-                                       f'to close across the short side')
-                return roll
-        return self.grasp_roll
+        rolls = [r for r in (self.grasp_roll + delta, self.grasp_roll + delta - np.pi, self.grasp_roll + delta + np.pi)
+                 if lo + 0.02 <= r <= hi - 0.02]
+        return sorted(rolls, key=lambda r: abs(r - self.grasp_roll)) or [self.grasp_roll]
 
     def is_tall(self, obj):
         """縦に長い物(高さが水平の長辺よりside_ratio倍以上大きい)なら、真上より横からつかむほうが安定する。"""
@@ -396,18 +402,26 @@ class Manipulator(Node):
                 line, surface = self.place_target(req.position)
                 held = self.held_tool_height if self.held_tool_height is not None else self.min_tool_z - self.floor_z
                 z = max(surface + held + self.place_clearance, self.min_tool_z)
-                roll = self.roll_for_yaw(self.place_yaw(req), line, z) if req.use_yaw else None
-                plan = self.plan_vertical(line, z, roll)
+                rolls = self.roll_for_yaw(self.place_yaw(req), line, z) if req.use_yaw else None
+                plan = self.plan_vertical(line, z, rolls)
                 if plan is None:
                     raise ArmFailed('out_of_reach', f'({line[0]:.2f}, {line[1]:.2f}) is out of reach')
                 self.stage(goal_handle, PlaceObject, 'approaching')
-                self.move_to(plan['above'])
+                try:
+                    self.move_to(plan['above'])
+                except ArmFailed as e:
+                    # 手首を大きく回して運ぶ道が腕自身に当たるなど、真上へ行けない置き場所は届かないとして別の場所を選ばせる。
+                    if e.kind != 'planning':
+                        raise
+                    raise ArmFailed('out_of_reach', f'cannot move above ({line[0]:.2f}, {line[1]:.2f}): {e}')
                 self.stage(goal_handle, PlaceObject, 'lowering')
-                self.move_linear(line, plan['above_z'], plan['z'], roll)
+                self.follow(plan['down'], plan['step'])
                 self.stage(goal_handle, PlaceObject, 'releasing')
                 self.grip(self.gripper_open)
                 self.stage(goal_handle, PlaceObject, 'lifting')
-                self.move_linear(line, plan['z'], plan['z'] + self.lift_height, roll)
+                self.follow(plan['up'], plan['step'])
+                # 開いた指は、肩が重さで少し下がった実際の姿勢だと車体すれすれになり、MoveItが計画を始められないことがある。
+                self.grip(self.gripper_close)
                 self.stage(goal_handle, PlaceObject, 'retreating')
                 self.move_to(dict(zip(self.arm_joints, self.look_joints)))
             self.held_tool_height = None
@@ -463,16 +477,74 @@ class Manipulator(Node):
             self.recover()
         goal_handle.abort()
 
-    def plan_vertical(self, line, z, roll=None):
-        """lineの真上pregrasp_heightから高さzまで真下向きに上下できるか確かめ、上の姿勢を返す。"""
+    def plan_vertical(self, line, z, rolls=None):
+        """lineの真上pregrasp_heightから高さzまで真下向きに下ろし、lift_heightだけ持ち上げる関節角度の並びを、
+        rollsの手首のひねりの順に解く。途中の姿勢がどれもMoveItの場面(床を含む)に当たらない最初のものを返す。"""
         if line[0] < self.min_reach_x:
             return None
-        roll = self.grasp_roll if roll is None else roll
         above_z = z + self.pregrasp_height
-        down, above, lifted = (self.solve(line, h, roll=roll) for h in (z, above_z, z + self.lift_height))
-        if down is None or above is None or lifted is None:
-            return None
-        return {'line': line, 'z': z, 'above_z': above_z, 'above': above, 'roll': roll}
+        for roll in rolls or [self.grasp_roll]:
+            above = self.solve(line, above_z, roll=roll)
+            down = above and self.vertical_path(line, above_z, z, roll, above)
+            up = down and self.vertical_path(line, z, z + self.lift_height, roll, down[-1])
+            if not up:
+                continue
+            hit = next((h for h in (self.collision(q) for q in down + up) if h), None)
+            if hit:
+                self.get_logger().info(f'wrist roll {np.degrees(roll):.0f} deg at ({line[0]:.3f}, {line[1]:.3f}) '
+                                       f'collides: {hit}')
+                continue
+            if abs(roll - self.grasp_roll) > 1e-3:
+                self.get_logger().info(f'turning the wrist by {np.degrees(roll - self.grasp_roll):.0f} deg')
+            return {'line': line, 'z': z, 'above_z': above_z, 'above': above, 'roll': roll, 'down': down, 'up': up,
+                    'step': 0.01}
+        return None
+
+    def vertical_path(self, xy, z_from, z_to, roll, start):
+        """z_fromからz_toまで1cmごとに解いた関節角度の並び(先頭はstart)。解けなければNone。"""
+        steps = max(2, int(np.ceil(abs(z_to - z_from) / 0.01)) + 1)
+        qs = [start]
+        for h in np.linspace(z_from, z_to, steps)[1:]:
+            q = self.solve(xy, h, qs[-1], roll)
+            if q is None:
+                return None
+            qs.append(q)
+        return qs
+
+    def collision(self, q):
+        """関節角度qの姿勢が、グリッパーを開いても閉じてもMoveItの場面で何かに当たらないか確かめ、当たれば当たった物の
+        名前の組を返す。当たらなければ空文字列。上下する間に、つかむときは開いたまま下ろし、置くときは開いてから持ち上げる。"""
+        self.ensure_floor()
+        for gripper in (self.gripper_open, self.gripper_close):
+            req = GetStateValidity.Request(group_name=self.planning_group)
+            req.robot_state.is_diff = True
+            joints = dict(self.joints)
+            joints.update(q)
+            joints[self.gripper_joint] = gripper
+            req.robot_state.joint_state.name = list(joints)
+            req.robot_state.joint_state.position = [float(v) for v in joints.values()]
+            res = call(self.validity_client, req, 5.0)
+            if res is None:
+                raise ArmFailed('planning', '/check_state_validity did not answer')
+            if not res.valid:
+                return ', '.join(sorted({f'{c.contact_body_1}-{c.contact_body_2}' for c in res.contacts})) or 'invalid state'
+        return ''
+
+    def ensure_floor(self):
+        """MoveItの場面に床の箱を置く。手首カメラなど、真下に上下する間に床へ回り込む部品を当たりとして見つけるため。"""
+        if self.floor_added:
+            return
+        box = SolidPrimitive(type=SolidPrimitive.BOX, dimensions=[2.0, 2.0, 0.1])
+        pose = Pose()
+        pose.position.z = self.floor_z - self.floor_margin - 0.05
+        pose.orientation.w = 1.0
+        floor = CollisionObject(id='floor', operation=CollisionObject.ADD, primitives=[box], primitive_poses=[pose])
+        floor.header.frame_id = self.base_frame
+        res = call(self.scene_client, ApplyPlanningScene.Request(
+            scene=PlanningScene(is_diff=True, world=PlanningSceneWorld(collision_objects=[floor]))), 5.0)
+        if res is None or not res.success:
+            raise ArmFailed('planning', 'could not add the floor to the MoveIt planning scene')
+        self.floor_added = True
 
     def solve(self, xy, z, previous=None, roll=None):
         seeds = [previous] if previous else []
@@ -482,25 +554,22 @@ class Manipulator(Node):
         return self.ik.solve([xy[0], xy[1], z], self.grasp_roll if roll is None else roll, seeds)
 
     def move_to(self, joints):
-        code = move_joints(self.move_client, self.planning_group, self.arm_joints, joints, self.velocity_scaling)
+        code = move_joints(self.move_client, self.planning_group, self.arm_joints, joints, self.velocity_scaling,
+                           execute_client=self.arm_client)
+        if code not in (MoveItErrorCodes.SUCCESS, *EXECUTION_ERRORS) and \
+                self.joints.get(self.gripper_joint, 0.0) > self.empty_grip_position + 0.3:
+            # 開いた指が、MoveItの形のうえで今の姿勢のまま何かに当たっていると計画を始められない。閉じてもう一度試す。
+            self.get_logger().info(f'move_group failed (error code {code}); closing the gripper and retrying')
+            self.grip(0.0)
+            code = move_joints(self.move_client, self.planning_group, self.arm_joints, joints, self.velocity_scaling,
+                               execute_client=self.arm_client)
         if code != MoveItErrorCodes.SUCCESS:
             raise ArmFailed('execution' if code in EXECUTION_ERRORS else 'planning',
                             f'move_group failed (error code {code})')
 
-    def move_linear(self, xy, z_from, z_to, roll=None):
-        # MoveItの直線補間はIKを使い、5関節のこのアームでは解けないため、ここで解いた点をつなぐ。
-        steps = max(2, int(np.ceil(abs(z_to - z_from) / 0.01)) + 1)
-        qs, previous = [], None
-        for z in np.linspace(z_from, z_to, steps):
-            q = self.solve(xy, z, previous, roll)
-            if q is None:
-                raise ArmFailed('planning', f'no IK at z={z:.3f}')
-            previous = q
-            qs.append(q)
-        self.follow(qs, abs(z_to - z_from) / (steps - 1))
-
     def follow(self, qs, step_length):
-        """解いた点の並びを、点の間隔step_length[m]をlinear_speedで進む速さでつなぎ、コントローラへ直接送る。"""
+        """解いた点の並びを、点の間隔step_length[m]をlinear_speedで進む速さでつなぎ、コントローラへ直接送る。
+        MoveItの直線補間はIKを使い、5関節のこのアームでは解けないため、ここで解いて当たりを確かめた点をつなぐ。"""
         dt = step_length / self.linear_speed
         points = []
         for i, q in enumerate(qs):
@@ -510,7 +579,7 @@ class Manipulator(Node):
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = list(self.arm_joints)
         goal.trajectory.points = points
-        res = send(self.arm_client, goal, points[-1].time_from_start.sec + 10.0)
+        res = send(self.arm_client, with_goal_tolerance(goal), points[-1].time_from_start.sec + 10.0)
         if res is None or res.error_code != FollowJointTrajectory.Result.SUCCESSFUL:
             raise ArmFailed('execution', f'linear move failed: {res.error_string if res else "no result"}')
 
