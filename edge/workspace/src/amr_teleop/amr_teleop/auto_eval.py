@@ -149,9 +149,12 @@ class AutoEval(AutoCollector):
                 print(f'頭部カメラで測った形ではつかめない({message})。手首カメラで探してつかむ', flush=True)
                 code, message = self.run_pick(None)
             if code == PickObject.Result.SUCCESS:
+                self.return_forward()
                 return True
             print(f'MoveItでつかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
             self.placed = None
+            if code in (PickObject.Result.NOT_FOUND, PickObject.Result.OUT_OF_REACH):
+                self.back_up_once()
         return False
 
     def run_policy(self, port):

@@ -12,7 +12,7 @@ import threading
 import time
 
 import rclpy
-from amr_interfaces.action import PickObject, PlaceObject
+from amr_interfaces.action import BackUp, PickObject, PlaceObject
 from amr_manipulation.ros_util import move_joints
 from control_msgs.action import FollowJointTrajectory, GripperCommand
 from control_msgs.msg import JointTrajectoryControllerState
@@ -78,6 +78,8 @@ class AutoCollector(Node):
         self.gripper_open = p('gripper_open', 0.7)
         self.gripper_close = p('gripper_close', -0.1745)
         self.max_failures = p('max_failures', 3)
+        # 車体のすぐ前へ押された積み木はつかめないため、これだけ下がってつかみ直す(make behaviorsで起動したときだけ)。
+        self.back_up_distance = p('back_up_distance', 0.1)
         seed = p('seed', 0)
         self.rng = random.Random(seed or None)
 
@@ -92,7 +94,9 @@ class AutoCollector(Node):
         self.stages = []
         self.lifted = False
         self.target_from_placed = False
+        self.backed = 0.0
         self.pick = ActionClient(self, PickObject, '/manipulator/pick')
+        self.back_up_client = ActionClient(self, BackUp, '/behavior_server/back_up')
         self.place = ActionClient(self, PlaceObject, '/manipulator/place')
         self.move_group = ActionClient(self, MoveGroup, '/move_action')
         self.arm = ActionClient(self, FollowJointTrajectory, '/arm_group_controller/follow_joint_trajectory')
@@ -288,6 +292,34 @@ class AutoCollector(Node):
                 return False
         return False
 
+    def back_up(self, distance):
+        """車体をまっすぐdistanceだけ下げ(負なら前へ出し)、下がった距離を返す。"""
+        if not self.back_up_client.wait_for_server(timeout_sec=1.0):
+            print('/behavior_server/back_up がないので下がれない(make manipulationの代わりにmake behaviorsで起動する)',
+                  flush=True)
+            return 0.0
+        self.show(f'back up {distance:+.2f} m')
+        handle = wait_future(self.back_up_client.send_goal_async(BackUp.Goal(distance=float(distance))), 10.0)
+        if handle is None or not handle.accepted:
+            print('下がる動作が受け付けられなかった', flush=True)
+            return 0.0
+        res = wait_future(handle.get_result_async(), 60.0)
+        traveled = res.result.traveled if res else 0.0
+        self.backed += traveled
+        print(f'車体を{"下げた" if distance > 0 else "戻した"}({res.result.message if res else "no result"})', flush=True)
+        # 置いた位置は動く前の車体から見た値なので、もう使えない。
+        self.placed = None
+        return traveled
+
+    def back_up_once(self):
+        """まだ下がっていなければ下がり、下がれたかを返す。"""
+        return self.backed < self.back_up_distance / 2 and self.back_up(self.back_up_distance) > 0.0
+
+    def return_forward(self):
+        """積み木を持っている間に、下がった分だけ前へ戻る(床の積み木を押さないよう、持っている時だけ呼ぶ)。"""
+        if self.backed > 0.02:
+            self.back_up(-self.backed)
+
     def ask(self, text):
         print(f'{text} 直したらEnter、やめるならq+Enter', flush=True)
         self.show('WAITING FOR HUMAN')
@@ -325,6 +357,10 @@ class AutoCollector(Node):
                 self.show_progress(saved, failed_total)
                 print(f'成功 {saved}/{self.count}(持ち上げた後に失敗した: {message}。置かずに続ける)', flush=True)
                 continue
+            if not self.lifted and code in (None, PickObject.Result.NOT_FOUND, PickObject.Result.OUT_OF_REACH) \
+                    and self.back_up_once():
+                print(f'つかめなかった({message})。車体を下げてつかみ直す', flush=True)
+                continue
             if code != PickObject.Result.SUCCESS:
                 failures += 1
                 failed_total += 1
@@ -341,6 +377,7 @@ class AutoCollector(Node):
             saved += 1
             self.show_progress(saved, failed_total)
             print(f'成功 {saved}/{self.count}', flush=True)
+            self.return_forward()
             if not self.run_place():
                 if not self.ask('置けなかった。積み木を手で範囲に置き直す。'):
                     return
