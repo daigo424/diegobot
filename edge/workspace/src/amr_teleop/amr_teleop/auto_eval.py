@@ -13,16 +13,18 @@ import time
 
 import rclpy
 from amr_interfaces.action import PickObject, PlaceObject
+from amr_manipulation.ros_util import execute
+from builtin_interfaces.msg import Duration
 from control_msgs.action import GripperCommand
 from geometry_msgs.msg import PointStamped
+from moveit_msgs.msg import MoveItErrorCodes
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
-from rclpy.time import Time
 from sensor_msgs.msg import CompressedImage
-from tf2_ros import Buffer, TransformListener
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from amr_teleop.auto_collect import PICK_NAMES, PLACE_NAMES, AutoCollector, wait_future
+from amr_teleop.auto_collect import ARM_JOINTS, PICK_NAMES, PLACE_NAMES, AutoCollector, wait_future
 from amr_teleop.policy_runner import PolicyClient, PolicyRunner
 from amr_teleop.record_episodes import EpisodeRecorder
 
@@ -39,18 +41,15 @@ class AutoEval(AutoCollector):
         self.positions = [flat[i:i + 3] for i in range(0, len(flat), 3)]
         self.output_dir = p('eval_dir', '/data/vla/eval/run')
         self.trials = p('trials', [0])  # 0なら全部。1始まりの番号で場所を絞る。
-        # 持ち上げたとみなす、指先の床からの高さ。
-        self.lift_height = p('lift_height', 0.04)
-        # これより閉じていれば何も挟んでいない。
-        self.empty_gripper = p('empty_gripper', -0.08)
-        # これより開いていれば挟んでいない(幅3cmの積み木を挟むと約0.15)。
-        self.full_gripper = p('full_gripper', 0.45)
+        # MoveItで始める姿勢へ戻せない時に、関節の軌道で直接戻す途中の、腕を持ち上げた姿勢(肩・肘・手首の曲げ)。
+        self.raise_pose = p('raise_pose', [0.2, 0.6, 0.6])
+        # MoveItでつかんだ後にこの間なら積み木を挟んでいる(幅3cmの積み木で約+0.17、空で閉じると−0.15付近)。
+        self.empty_gripper = p('empty_gripper', 0.08)
+        self.full_gripper = p('full_gripper', 0.30)
         self.max_trial_attempts = p('max_trial_attempts', 3)
         self.max_pick_attempts = p('max_pick_attempts', 3)
         self.frame_dir = None
         self.frame_lock = threading.Lock()
-        self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
         for name, topic in (('head', '/head_camera/color/image_raw/compressed'),
                             ('wrist', '/camera/camera/color/image_raw/compressed')):
             self.create_subscription(CompressedImage, topic, lambda m, n=name: self.on_frame(n, m),
@@ -115,15 +114,25 @@ class AutoEval(AutoCollector):
         handle = wait_future(self.grip.send_goal_async(goal), 5.0)
         return handle is not None and handle.accepted and wait_future(handle.get_result_async(), 10.0) is not None
 
-    def fingertip_height(self):
-        try:
-            t = self.tf_buffer.lookup_transform('base_link', 'gripper_frame_link', Time())
-        except Exception:  # noqa: BLE001
-            return None
-        return t.transform.translation.z - self.floor_z
-
-    def holding(self):
+    def holding_block(self):
         return self.gripper_now is not None and self.empty_gripper < self.gripper_now < self.full_gripper
+
+    def go_home(self):
+        if super().go_home():
+            return True
+        # ポリシーが止めた姿勢がMoveItの当たりの形(実物より大きい)に引っかかると、計画を始められない。
+        print('MoveItで始める姿勢へ動かせない。腕を持ち上げてから関節の軌道で直接戻す', flush=True)
+        with self.runner.lock:
+            now = self.runner.follower
+        if now is None:
+            return False
+        raised = [now[0], min(now[1], self.raise_pose[0]), self.raise_pose[1], self.raise_pose[2], now[4]]
+        trajectory = JointTrajectory(joint_names=ARM_JOINTS, points=[
+            JointTrajectoryPoint(positions=[float(v) for v in raised], time_from_start=Duration(sec=3)),
+            JointTrajectoryPoint(positions=[float(v) for v in self.home_pose[:5]], time_from_start=Duration(sec=7))])
+        if execute(self.arm, trajectory, 10.0) != MoveItErrorCodes.SUCCESS:
+            return False
+        return super().go_home()
 
     def acquire(self):
         """積み木をMoveItでつかんで持ち上げた状態にする。"""
@@ -173,7 +182,7 @@ class AutoEval(AutoCollector):
         return False
 
     def ensure_placed(self, x, y, yaw):
-        if not self.holding() and not self.acquire():
+        if not self.holding_block() and not self.acquire():
             raise RuntimeError('積み木をMoveItでつかめないので止める(人が置き直す必要がある)')
         ok, message = self.place_at(x, y, yaw)
         if not ok and 'NOT_HOLDING' in message:
@@ -208,8 +217,8 @@ class AutoEval(AutoCollector):
             time.sleep(1.0)
             self.stop_frames()
             reason = self.runner.stop_reason
-            height = self.fingertip_height()
-            holding = self.holding()
+            height = self.runner.fingertip_height()
+            holding = self.runner.holding()
             self.runner.restore()
             if reason is not None:
                 result.update({'error': f'{reason} が途切れて止まった'})
@@ -219,14 +228,17 @@ class AutoEval(AutoCollector):
                 if reason != 'wrist camera' or not self.restart_wrist_camera():
                     raise RuntimeError(f'{reason} が途切れて戻らないので止める')
                 continue
-            success = bool(ran and holding and height is not None and height > self.lift_height)
+            success = bool(ran and holding and height is not None and height > self.runner.lift_height)
             result.update({'ran': ran, 'gripper': self.gripper_now, 'fingertip_height': height,
-                           'success_guess': success})
+                           'success_guess': success, 'lifted_stop': self.runner.lifted_stop})
             print(f'結果(推定): {"○" if success else "×"}  グリッパー{self.gripper_now:+.2f} '
                   f'指先の高さ{(height or 0) * 100:.1f}cm', flush=True)
             self.write_result(path, result)
             if not holding:
                 self.open_gripper()
+            # 次の置き直しで頭部カメラから測れるよう、腕を視界の外の始める姿勢へ戻しておく。
+            if not self.go_home():
+                raise RuntimeError('始める姿勢へ動かせない')
             return
         print(f'{name} 場所{index}は{self.max_trial_attempts}回とも途中で止まった', flush=True)
 
@@ -244,6 +256,12 @@ class AutoEval(AutoCollector):
                 if not rclpy.ok():
                     return
                 self.trial(name, int(port), i, x, y, yaw)
+        # 持ったまま終わると、コントローラを戻す時に始める姿勢で離して車体の上や脇に落とし、次は人が置き直すことになる。
+        if self.holding_block():
+            x, y, yaw = self.positions[0]
+            ok, message = self.place_at(x, y, math.radians(yaw))
+            if not ok:
+                print(f'最後に積み木を置けなかった({message})', flush=True)
         print('全部終わった', flush=True)
 
 
