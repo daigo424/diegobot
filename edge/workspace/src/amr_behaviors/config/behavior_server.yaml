@@ -102,3 +102,6 @@ behavior_server:
     # 近すぎてつかめない物から離れるため、まっすぐ下がる動作の既定の距離と上限。
     back_up_distance: 0.1  # m
     max_back_up: 0.3  # m
+    # 下がる前に、アームの関節の動きが周期ごとにこれより小さくなるのを待つ(上限still_timeout)。
+    still_tolerance: 0.002  # rad
+    still_timeout: 5.0  # s

@@ -111,6 +111,8 @@ class BehaviorServer(Node):
         self.back_x = p('back_x', 0.2).value
         self.back_up_distance = p('back_up_distance', 0.1).value
         self.max_back_up = p('max_back_up', 0.3).value
+        self.still_tolerance = p('still_tolerance', 0.002).value
+        self.still_timeout = p('still_timeout', 5.0).value
         self.sighting_max_age = p('sighting_max_age', 600.0).value
         self.sighting_max_offset = p('sighting_max_offset', 0.2).value
         # 探す・物を見続けるカメラ。headなら頭部のパン・チルトで見回し、アームはhead_arm_poseでよけておく。
@@ -568,8 +570,8 @@ class BehaviorServer(Node):
                 speed = min(self.turn_speed, max(self.min_turn_speed, 1.5 * abs(heading)))
                 self.publish(0.0, math.copysign(speed, heading))
             else:
-                if remaining > 0 and self.obstacle(forward=True):
-                    raise Failed(ApproachObject.Result.DRIVE_FAILED, 'obstacle ahead')
+                if remaining > 0 and (blocked := self.obstacle(forward=True)):
+                    raise Failed(ApproachObject.Result.DRIVE_FAILED, blocked)
                 speed = min(self.drive_speed, max(self.min_drive_speed, 1.5 * abs(remaining)))
                 self.publish(math.copysign(speed, remaining), self.steer_gain * heading)
             time.sleep(0.05)
@@ -742,6 +744,7 @@ class BehaviorServer(Node):
 
     def drive_straight(self, goal_handle, distance, result):
         """今の向きを保ったまま、distanceだけまっすぐ進む(負なら下がる)。動いた距離はresult.traveledへ下がる向きを正で書く。"""
+        self.wait_until_still(goal_handle)
         x0, y0, yaw0 = self.current_pose()
         sign = math.copysign(1.0, distance)
         deadline = time.time() + abs(distance) / self.min_drive_speed + 5.0
@@ -757,8 +760,8 @@ class BehaviorServer(Node):
                 break
             if time.time() > deadline:
                 raise Failed(BackUp.Result.DRIVE_FAILED, 'timed out')
-            if self.obstacle(forward=sign > 0):
-                raise Failed(BackUp.Result.BLOCKED, f'obstacle {"ahead" if sign > 0 else "behind"}')
+            if blocked := self.obstacle(forward=sign > 0):
+                raise Failed(BackUp.Result.BLOCKED, blocked)
             speed = min(self.drive_speed, max(self.min_drive_speed, 1.5 * abs(remaining)))
             yaw_error = math.atan2(math.sin(yaw0 - yaw), math.cos(yaw0 - yaw))
             self.publish(sign * speed, self.steer_gain * yaw_error)
@@ -767,6 +770,23 @@ class BehaviorServer(Node):
 
     # --- 車体とアームの低レベルの動き ---
 
+    def wait_until_still(self, goal_handle):
+        """アームが止まり、止まった後に撮ったスキャンが届くまで待つ。
+        つかんだ直後の腕はLiDARの高さを横切ることがあり、遅れて届くスキャンでは物と見分けられない。"""
+        deadline = time.time() + self.still_timeout
+        previous, still_since = None, None
+        while time.time() < deadline:
+            self.check_cancel(goal_handle)
+            now = np.array([self.joints.get(n, 0.0) for n in self.arm_joints])
+            moving = previous is None or np.max(np.abs(now - previous)) >= self.still_tolerance
+            still_since = None if moving else still_since or self.get_clock().now()
+            previous = now
+            scan = self.scan
+            if still_since is not None and scan is not None and Time.from_msg(scan.header.stamp) > still_since:
+                return
+            time.sleep(0.05)
+        self.get_logger().warn('the arm did not settle; judging obstacles with the latest scan')
+
     def arm_to(self, joints):
         code = move_joints(self.move_client, self.planning_group, self.arm_joints,
                            dict(zip(self.arm_joints, joints)), self.velocity_scaling)
@@ -774,17 +794,26 @@ class BehaviorServer(Node):
             raise Failed(SearchObject.Result.FAILED, f'arm move failed (MoveIt error code {code})')
 
     def obstacle(self, forward):
+        """進む向きのすぐ近くに物があれば(または/scanが古ければ)その説明、無ければ空文字。"""
         # LiDARの高さ(天板の上)より低い物は見えないので、壁や家具など背の高い物だけ止まれる。
         scan = self.scan
-        if scan is None or (self.get_clock().now() - Time.from_msg(scan.header.stamp)).nanoseconds > 1e9:
-            return True
+        if scan is None:
+            return 'no /scan'
+        age = (self.get_clock().now() - Time.from_msg(scan.header.stamp)).nanoseconds / 1e9
+        if age > 1.0:
+            return f'/scan is {age:.1f} s old'
         r = np.asarray(scan.ranges)
         a = scan.angle_min + np.arange(len(r)) * scan.angle_increment
         ok = np.isfinite(r) & (r > scan.range_min)
         x, y = r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
         ahead = (x > self.front_x) & (x < self.front_x + self.stop_distance) if forward else \
             (x < -self.back_x) & (x > -self.back_x - self.stop_distance)
-        return bool(np.any(ahead & (np.abs(y) < self.half_width)))
+        hit = ahead & (np.abs(y) < self.half_width)
+        if not np.any(hit):
+            return ''
+        i = np.argmin(np.abs(x[hit]))
+        return (f'obstacle {"ahead" if forward else "behind"} at ({x[hit][i]:.3f}, {y[hit][i]:.3f}) from base_link, '
+                f'{int(hit.sum())} point(s)')
 
     def current_pose(self):
         odom = self.odom
