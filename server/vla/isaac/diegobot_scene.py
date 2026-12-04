@@ -216,6 +216,7 @@ def make_looks(stage):
 
 IVORY_MESHES = ('arm_mount', 'base_chassis_linker')
 SILVER_MESHES = ('camera_NUWA_HP60C',)
+BLACK_PRINTED_MESHES = ('moving_jaw_so101_v1',)
 ORANGE_MESHES = ('base', 'pan_base_linker', 'pan_arm_bottom', 'pan_arm_pillar', 'pan_arm_top', 'tilt_arm',
                  'waveshare_mounting_plate_so101_v2')
 
@@ -229,6 +230,8 @@ def look_of(mesh_holder):
         return 'orange'
     if name in SILVER_MESHES:
         return 'silver'
+    if name in BLACK_PRINTED_MESHES:
+        return 'part_black'
     if 'so101' in name:
         return 'arm_white'
     return 'part_black'
