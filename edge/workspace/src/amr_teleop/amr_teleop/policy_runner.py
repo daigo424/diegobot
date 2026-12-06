@@ -5,6 +5,7 @@ import struct
 import sys
 import threading
 import time
+from collections import deque
 
 import rclpy
 from control_msgs.action import FollowJointTrajectory
@@ -77,6 +78,13 @@ class PolicyRunner(Node):
         self.lift_height = p('lift_height', 0.04)
         self.lifted_time = p('lifted_time', 0.5)
         self.floor_z = p('floor_z', -0.00945)
+        # 空なら出さない。送った目標をコマごとの動作として記録するためのトピック(auto_collectの記録と同じ形)。
+        self.action_topic = p('action_topic', '')
+        # 動かし始めてstall_after秒より後に、持たないまま腕がstall_window秒の間stall_motion[rad]より動かなければ、
+        # 行き詰まったとみなして止める(0なら見ない)。
+        self.stall_after = p('stall_after', 0.0)
+        self.stall_window = p('stall_window', 3.0)
+        self.stall_motion = p('stall_motion', 0.05)
         self.client = PolicyClient(p('host', '127.0.0.1'), p('port', 5555))
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -92,12 +100,15 @@ class PolicyRunner(Node):
         self.stop_reason = None
         self.lifted_since = None
         self.lifted_stop = False
+        self.stalled = False
+        self.recent = deque()
         for name, topic in zip(self.camera_names, camera_topics):
             self.create_subscription(CompressedImage, topic, lambda msg, n=name: self.on_image(n, msg), qos_profile_sensor_data)
         self.create_subscription(JointState, '/joint_states', self.on_joint_states, qos_profile_sensor_data)
         self.create_subscription(String, '/robot_description', self.on_description,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.cmd_pub = self.create_publisher(Float64MultiArray, f'/{self.teleop_controller}/commands', 10)
+        self.action_pub = self.create_publisher(JointState, self.action_topic, 10) if self.action_topic else None
         self.switch = self.create_client(SwitchController, '/controller_manager/switch_controller')
         self.head = ActionClient(self, FollowJointTrajectory, '/head_controller/follow_joint_trajectory')
 
@@ -186,6 +197,8 @@ class PolicyRunner(Node):
         self.stop_reason = None
         self.lifted_since = None
         self.lifted_stop = False
+        self.stalled = False
+        self.recent.clear()
         print(f'動かしている(最長{self.max_duration:.0f}秒)', flush=True)
         self.run_loop(self.tick, self.max_velocity)
 
@@ -226,14 +239,33 @@ class PolicyRunner(Node):
             self.lifted_stop = True
             return False
         state, images = obs
+        if self.stall_after > 0 and self.is_stalled(time.monotonic() - started, state):
+            print(f'腕が{self.stall_window:.0f}秒動かず持ってもいないので止めた(行き詰まり)', flush=True)
+            self.stalled = True
+            return False
         reply = self.client.request({'state': state, 'task': self.task}, images)
         self.step_toward(reply['action'])
         return True
+
+    def is_stalled(self, elapsed, state):
+        now = time.monotonic()
+        arm = state[:self.joints.index('gripper')]
+        self.recent.append((now, arm))
+        while now - self.recent[0][0] > self.stall_window:
+            self.recent.popleft()
+        if elapsed < self.stall_after or self.holding() or now - self.recent[0][0] < self.stall_window * 0.9:
+            return False
+        spread = max(max(q[k] for _, q in self.recent) - min(q[k] for _, q in self.recent) for k in range(len(arm)))
+        return spread < self.stall_motion
 
     def step_toward(self, target):
         target = [min(max(a, lo), hi) for a, (lo, hi) in zip(target, self.limits)]
         self.cmd = [c + min(max(t - c, -self.step), self.step) for c, t in zip(self.cmd, target)]
         self.cmd_pub.publish(Float64MultiArray(data=self.cmd))
+        if self.action_pub is not None:
+            msg = JointState(name=list(self.joints), position=list(self.cmd))
+            msg.header.stamp = self.get_clock().now().to_msg()
+            self.action_pub.publish(msg)
 
     def teleop_running(self):
         topic = f'/{self.teleop_controller}/commands'

@@ -29,6 +29,7 @@ setup(
             'policy_runner = amr_teleop.policy_runner:main',
             'auto_collect = amr_teleop.auto_collect:main',
             'auto_eval = amr_teleop.auto_eval:main',
+            'auto_rollout = amr_teleop.auto_rollout:main',
         ],
     },
 )
