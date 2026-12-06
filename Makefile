@@ -159,6 +159,31 @@ collect-vla:
 	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="blue block")))
 	$(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop auto_collect --ros-args -p dataset:=$(DATASET) -p task:='$(TASK)' -p object:='$(OBJECT)' -p scene:='$(SCENE)' -p count:=$(COUNT) $(if $(HEAD_POSE),-p head_pose:=[$(HEAD_POSE)])"
 
+# 学習したポリシー(POLICY)に、ランダムに置いた積み木をCOUNT本つかませて、成功・失敗のどちらもdata/vla/raw/<DATASET>に記録する。
+# 行き詰まるとMoveItでつかみ直し、それも記録する(episode.jsonのkindがpolicy・intervention)。COLORは検出の色の絞り込み(空なら絞らない)。
+# MoveItでもつかめないとdata/vla/rollout/<DATASET>/need_humanを作って待つ。積み木を寝かせて置き、そのファイルを消すと続く。
+# ROLLOUT_ARGSでauto_rolloutのパラメータを足す(例: "-p hard_ratio:=0.5"で半分の本を車体に近い場所に横向きで置く)。
+COLOR ?= blue
+ROLLOUT_ARGS ?=
+rollout-vla:
+	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="red block")))
+	@$(VLA_PYTHON) server/vla/policy_server.py $(POLICY) $(POLICY_ARGS) & server=$$!; \
+	trap "kill $$server 2>/dev/null" EXIT INT TERM; \
+	$(VLA_PYTHON) -c "import socket,sys,time; end=time.time()+120; ok=lambda: socket.socket().connect_ex(('127.0.0.1',5555))==0; \
+	[time.sleep(1) for _ in iter(lambda: ok() or time.time()>end, True)]; sys.exit(0 if ok() else 'policy server did not start')" && \
+	$(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && \
+	  ros2 run amr_teleop auto_rollout --ros-args -p dataset:=$(DATASET) -p task:='$(or $(TASK),Pick up the block)' \
+	  -p object:='$(OBJECT)' -p color:='\"$(COLOR)\"' -p count:=$(COUNT) -p head_pose:='[$(or $(HEAD_POSE),-0.077$(comma)-0.86)]' \
+	  -p policy_names:='[$(word 4,$(subst /, ,$(POLICY)))]' -p policy_ports:='[5555]' -p eval_dir:=/data/vla/rollout/$(DATASET) $(ROLLOUT_ARGS)"
+
+# お手本とmake rollout-vlaの記録(VALUE_RAW、data/vla/raw/からのフォルダを空白区切り)で価値関数を学習し、
+# 各エピソードにadvantage.json(コマごとの有利さ)を書く。価値関数はdata/vla/value/<VALUE>。
+VALUE     ?= value
+VALUE_RAW ?=
+vla-value:
+	$(if $(VALUE_RAW),,$(error VALUE_RAW にお手本とロールアウトのデータセット名を空白区切りで渡してください))
+	cd server/vla && $(VLA_PYTHON) value.py $(addprefix $(CURDIR)/data/vla/raw/,$(VALUE_RAW)) --out $(CURDIR)/data/vla/value/$(VALUE)
+
 # make record-vlaで記録したデータセットの一覧(DATASETを渡すとそのエピソードの一覧)。日時・本数・物・メモを出す。
 # lessで開く(画面に収まればそのまま出す。長ければスクロール、/で検索、qで抜ける)。
 vla-list:
@@ -208,8 +233,12 @@ run-policy:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop policy_runner $(if $(TASK),--ros-args -p task:='$(TASK)')"
 
 # make record-vlaの記録(data/vla/raw/<DATASET>)をLeRobotデータセットdata/vla/lerobot/<DATASET>に変える。
+# RAWSにdata/vla/raw/からのフォルダを空白区切りで並べると、それらをまとめて変える。CONVERT_ARGSの例:
+# "--only-success"(ロールアウトの失敗を入れない)、"--advantage"(make vla-valueの有利さを指示文に足す)。
+RAWS ?=
+CONVERT_ARGS ?=
 vla-convert:
-	$(VLA_PYTHON) server/vla/convert_episodes.py data/vla/raw/$(DATASET) data/vla/lerobot/$(DATASET)
+	$(VLA_PYTHON) server/vla/convert_episodes.py $(addprefix data/vla/raw/,$(or $(RAWS),$(DATASET))) data/vla/lerobot/$(DATASET) $(CONVERT_ARGS)
 
 # LeRobotデータセットをまとめる(例: make vla-merge DATASET=pick_block_v2_mimic DATASETS="pick_block_v2 pick_block_sim_l500")。
 DATASETS ?=
