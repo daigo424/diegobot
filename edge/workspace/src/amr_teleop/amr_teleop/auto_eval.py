@@ -117,6 +117,14 @@ class AutoEval(AutoCollector):
     def holding_block(self):
         return self.gripper_now is not None and self.empty_gripper < self.gripper_now < self.full_gripper
 
+    def wait_for_gripper(self, timeout=10.0):
+        # 起動直後は関節角が届く前で、持っている積み木を持っていないと取り違え、つかむ動作が開いて落とす。
+        deadline = time.time() + timeout
+        while self.gripper_now is None:
+            if time.time() > deadline:
+                raise RuntimeError('/joint_states のグリッパーが届かない')
+            time.sleep(0.1)
+
     def go_home(self):
         if super().go_home():
             return True
@@ -140,6 +148,10 @@ class AutoEval(AutoCollector):
             target, reason = self.measure()
             if not self.go_home():
                 raise RuntimeError('始める姿勢へ動かせない')
+            if self.holding_block():
+                # つかむ動作は最初にグリッパーを開くので、持ち上げた積み木をその場で落とす。
+                print('積み木を持っているので、つかまずに置く', flush=True)
+                return True
             if target is None:
                 # 車体のすぐ前に押された積み木は頭部カメラから見えない。つかむ動作は目標が無ければ手首カメラで見下ろして探す。
                 print(f'頭部カメラで測れない({reason})。手首カメラで探してつかむ', flush=True)
@@ -251,6 +263,7 @@ class AutoEval(AutoCollector):
             json.dump(result, f, ensure_ascii=False, indent=1)
 
     def loop(self):
+        self.wait_for_gripper()
         wanted = [i for i in self.trials if i > 0]
         for name, port in zip(self.policy_names, self.policy_ports):
             for i, (x, y, yaw) in enumerate(self.positions, start=1):
