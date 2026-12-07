@@ -186,6 +186,7 @@ class PolicyRunner(Node):
         obs, missing = self.observation()
         if obs is None:
             print(f'{missing} が届いていないため始めない', flush=True)
+            self.stop_reason = missing
             return
         if not self.switched:
             if not self.call_switch([self.teleop_controller], self.normal_controllers):

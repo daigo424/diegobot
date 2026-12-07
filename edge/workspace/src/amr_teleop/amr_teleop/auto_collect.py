@@ -62,6 +62,7 @@ class AutoCollector(Node):
         self.jaw_room = p('jaw_room', 0.012)
         # 積み木の手前の端を車体からこれだけ離す。近いと手前が車体の板の陰になり、頭部カメラで丸ごと測れない。
         self.view_gap = p('view_gap', 0.02)
+        self.check_regrasp = True
         # 測った物がこの距離以内なら、直前に置いた積み木とみなす。
         self.placed_gate = p('placed_gate', 0.03)
         # 頭部カメラで測った大きさがこの範囲なら、寝た積み木を丸ごと測れたとみなす。一部しか測れないと向きを取り違え、
@@ -272,7 +273,7 @@ class AutoCollector(Node):
     def run_place(self):
         for _ in range(5):
             x, y, yaw = self.random_pose()
-            goal = PlaceObject.Goal(use_yaw=True, yaw=yaw, check_regrasp=True)
+            goal = PlaceObject.Goal(use_yaw=True, yaw=yaw, check_regrasp=self.check_regrasp)
             self.show(f'place at x={x:.3f} y={y:.3f} yaw={math.degrees(yaw):+.0f}deg')
             goal.position = PointStamped()
             goal.position.header.frame_id = 'base_link'

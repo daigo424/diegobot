@@ -33,8 +33,8 @@ class AutoRollout(AutoEval):
         runner.action_pub = runner.create_publisher(JointState, ACTION_TOPIC, 10)
         # 失敗を増やすため、hard_ratioの割合の本は車体に近い場所(hard_x_range)に、横向き(向きの大きさがhard_yaw_deg)で置く。
         self.hard_ratio = p('hard_ratio', 0.0)
-        self.hard_x_range = p('hard_x_range', [0.09, 0.13])
-        self.hard_yaw_deg = p('hard_yaw_deg', [60.0, 90.0])
+        self.hard_x_range = p('hard_x_range', [0.10, 0.13])
+        self.hard_yaw_deg = p('hard_yaw_deg', [30.0, 60.0])
         self.hard = False
         self.record_pick = False
         self.policy_recording = False
@@ -80,6 +80,9 @@ class AutoRollout(AutoEval):
 
     def run_place(self):
         self.hard = self.rng.random() < self.hard_ratio
+        # 車体に近い所は、置いた所から少し手前でも真上からつかめるかの確かめにほぼ通らない。
+        # 試した後の拾い直しは、下がってからつかみ直す(acquire)ので確かめを外す。
+        self.check_regrasp = not self.hard
         if super().run_place():
             return True
         if not self.hard:
@@ -87,6 +90,7 @@ class AutoRollout(AutoEval):
         # 難しい置き方が5回とも置けなければ、いつもの範囲で置く(持ったまま開いて落とさないように)。
         print('難しい置き方で置けないので、いつもの範囲で置く', flush=True)
         self.hard = False
+        self.check_regrasp = True
         return super().run_place()
 
     def wait_for_human(self, reason):
@@ -106,6 +110,9 @@ class AutoRollout(AutoEval):
         while True:
             if self.holding_block() or self.acquire():
                 if self.run_place():
+                    return
+                # ポリシーが持ち上げて止めた姿勢が車体の近くで低いと、置く所の真上へ動く計画を始められない。
+                if self.holding_block() and self.go_home() and self.run_place():
                     return
                 self.open_gripper()
                 self.wait_for_human('積み木を置けなかった')

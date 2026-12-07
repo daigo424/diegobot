@@ -47,11 +47,17 @@ class AutoEval(AutoCollector):
         self.trials = p('trials', [0])  # 0なら全部。1始まりの番号で場所を絞る。
         # MoveItで始める姿勢へ戻せない時に、関節の軌道で直接戻す途中の、腕を持ち上げた姿勢(肩・肘・手首の曲げ)。
         self.raise_pose = p('raise_pose', [0.2, 0.6, 0.6])
-        # MoveItでつかんだ後にこの間なら積み木を挟んでいる(幅3cmの積み木で約+0.17、空で閉じると−0.15付近)。
+        # この間なら積み木を挟んでいる(幅3cmの積み木で約+0.17、空で閉じると−0.15付近)。
         self.empty_gripper = p('empty_gripper', 0.08)
         self.full_gripper = p('full_gripper', 0.30)
+        # ポリシーが長い辺(6cm)を挟んだまま止めると約+0.58で、空で半開きの時(約+0.69)と見分けられない。
+        # この間ならグリッパーを閉じてから確かめる(挟んでいれば長い辺の幅で止まる)。
+        self.unsure_gripper = p('unsure_gripper', [0.30, 1.2])
+        self.long_gripper = p('long_gripper', 0.75)
         self.max_trial_attempts = p('max_trial_attempts', 3)
         self.max_pick_attempts = p('max_pick_attempts', 3)
+        # 頭部カメラで測った物がこれより車体に近ければ、空振りした時も下がってからつかみ直す。
+        self.near_x = p('near_x', 0.14)
         self.frame_dir = None
         self.frame_lock = threading.Lock()
         for name, topic in (('head', '/head_camera/color/image_raw/compressed'),
@@ -111,15 +117,24 @@ class AutoEval(AutoCollector):
         return False, f'{PLACE_NAMES.get(code, "NO_RESULT")}: {res.result.message if res else ""}'
 
     def open_gripper(self):
+        return self.move_gripper(self.gripper_open)
+
+    def move_gripper(self, position):
         goal = GripperCommand.Goal()
-        goal.command.position = float(self.gripper_open)
+        goal.command.position = float(position)
         if not self.grip.wait_for_server(timeout_sec=3.0):
             return False
         handle = wait_future(self.grip.send_goal_async(goal), 5.0)
         return handle is not None and handle.accepted and wait_future(handle.get_result_async(), 10.0) is not None
 
     def holding_block(self):
-        return self.gripper_now is not None and self.empty_gripper < self.gripper_now < self.full_gripper
+        if self.gripper_now is None:
+            return False
+        if self.unsure_gripper[0] <= self.gripper_now <= self.unsure_gripper[1]:
+            self.move_gripper(self.gripper_close)
+            time.sleep(1.0)
+            return self.empty_gripper < self.gripper_now < self.long_gripper
+        return self.empty_gripper < self.gripper_now < self.full_gripper
 
     def wait_for_gripper(self, timeout=10.0):
         # 起動直後は関節角が届く前で、持っている積み木を持っていないと取り違え、つかむ動作が開いて落とす。
@@ -169,8 +184,24 @@ class AutoEval(AutoCollector):
                 return True
             print(f'MoveItでつかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
             self.placed = None
-            if code in (PickObject.Result.NOT_FOUND, PickObject.Result.OUT_OF_REACH):
-                self.back_up_once()
+            # 車体のすぐ前の積み木は、手首カメラで探しても空振りしやすい。遠い物で空振りした時に下がると届かなくなる。
+            near = target is None or target.obb_pose.pose.position.x < self.near_x
+            if (code in (PickObject.Result.NOT_FOUND, PickObject.Result.OUT_OF_REACH)
+                    or (code == PickObject.Result.GRASP_FAILED and near)):
+                if self.back_up_once() and attempt == self.max_pick_attempts - 1:
+                    # 最後の回の後に下がっても、つかみ直す回が残らない。
+                    return self.acquire_after_back_up()
+        return False
+
+    def acquire_after_back_up(self):
+        target, _ = self.measure()
+        if not self.go_home():
+            raise RuntimeError('始める姿勢へ動かせない')
+        code, message = self.run_pick(target)
+        if code == PickObject.Result.SUCCESS:
+            self.return_forward()
+            return True
+        print(f'下がった後もMoveItでつかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
         return False
 
     def run_policy(self, port):
