@@ -35,7 +35,7 @@ parser.add_argument('--save_video', action='store_true', help='save each trial a
 add_launcher_args(parser)
 args = parser.parse_args()
 args.enable_cameras = True
-# make sim-eval runs this from the Isaac Lab folder; read a relative --out from the repository root instead.
+# make vla-sim-eval runs this from the Isaac Lab folder; read a relative --out from the repository root instead.
 if not args.out.is_absolute():
     args.out = Path(__file__).resolve().parents[3] / args.out
 

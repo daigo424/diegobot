@@ -22,7 +22,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('hdf5', type=Path, nargs='+', help='Isaac Lab datasets (successful episodes only)')
     parser.add_argument('out', type=Path)
-    parser.add_argument('--task', help='instruction for episodes that do not keep one (make sim-record-vla and sim-mimic keep it)')
+    parser.add_argument('--task', help='instruction for episodes that do not keep one (make vla-sim-collect-manual and vla-sim-collect-mimic keep it)')
     parser.add_argument('--repo-id')
     parser.add_argument('--fps', type=int, default=15, help='frame rate of the real recordings')
     parser.add_argument('--overwrite', action='store_true')

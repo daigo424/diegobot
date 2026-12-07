@@ -15,7 +15,7 @@ import sys
 from isaaclab.app import add_launcher_args, launch_simulation
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument('source', help='HDF5 of recorded episodes (make sim-record-vla)')
+parser.add_argument('source', help='HDF5 of recorded episodes (make vla-sim-collect-manual)')
 parser.add_argument('--dataset', required=True, help='HDF5 file to write the episodes with images into')
 parser.add_argument('--success_steps', type=int, default=15, help='steps the block has to stay lifted at the end')
 add_launcher_args(parser)

@@ -21,7 +21,7 @@ GRIPPER_LINK = (f'{BASE}/arm_mount_link/arm_base_link/shoulder_link/upper_arm_li
                 'gripper_link')
 HEAD_CAMERA_LINK = f'{BASE}/head_base_link/head_pan_link/head_tilt_link/head_camera_link'
 WRIST_CAMERA_LINK = f'{GRIPPER_LINK}/arm_camera_mount_link/hp60c_link/hp60c_calib_link/hp60c_upright_link'
-# Head pose the episodes are recorded and run with (make record-vla, policy_runner).
+# Head pose the episodes are recorded and run with (make vla-collect-manual, policy_runner).
 HEAD_PAN = -0.077
 HEAD_TILT = -0.86
 # Arm pose the real episodes start from (the policy runner's home pose).

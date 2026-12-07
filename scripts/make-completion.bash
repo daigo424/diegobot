@@ -1,5 +1,5 @@
 # Tab completion for this repository's make variables, on top of the usual make target completion:
-#   DATASET=   recorded VLA datasets under data/vla/raw (sim-* targets: data/vla/isaac/raw;
+#   DATASET=   recorded VLA datasets under data/vla/raw (vla-sim-* targets: data/vla/isaac/raw;
 #              vla-train and vla-merge: LeRobot datasets under data/vla/lerobot)
 #   DATASETS=  LeRobot datasets, for vla-merge
 #   EPISODE=   episode numbers of the DATASET given earlier on the line (FAILED=1 for the failed ones)
@@ -14,7 +14,7 @@ _diegobot_make() {
     local dataset='' failed='' root=data/vla/raw w
     for w in "${words[@]}"; do
         case $w in
-            sim-record-vla|sim-mimic|sim-render) root=data/vla/isaac/raw ;;
+            vla-sim-collect-manual|vla-sim-collect-mimic|vla-sim-render) root=data/vla/isaac/raw ;;
             vla-train|vla-merge) root=data/vla/lerobot ;;
             DATASET=*) dataset=${w#DATASET=} ;;
             FAILED=1) failed=_failed ;;

@@ -145,38 +145,42 @@ TASK      ?=
 HEAD_POSE ?= -0.077,-0.86
 OBJECT    ?=
 SCENE     ?=
-record-vla:
-	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make record-vla TASK="Pick up the block")))
+vla-collect-manual:
+	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make vla-collect-manual TASK="Pick up the block")))
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop record_episodes --ros-args -p dataset:=$(DATASET) -p task:='$(TASK)' -p object:='$(OBJECT)' -p scene:='$(SCENE)' $(if $(HEAD_POSE),-p head_pose:=[$(HEAD_POSE)])"
 
 # MoveItのつかむ・置く動作で、積み木をランダムな場所・向きに置いてはつかむのを繰り返し、つかむ所をCOUNT本記録する。
-# 記録の形・保存先・DATASET/TASK/OBJECT/SCENE/HEAD_POSEはmake record-vlaと同じ(OBJECTは必須で、つかむ物の言い方にも使う)。
+# 記録の形・保存先・DATASET/TASK/OBJECT/SCENE/HEAD_POSEはmake vla-collect-manualと同じ(OBJECTは必須で、つかむ物の言い方にも使う)。
 # 先にmake perceptionとmake manipulationを起動しておく。Ctrl+Cで中断。
 # 記録の間の頭部|手首カメラを、データセット名・何本目か・段階を書き込んだmp4でdata/vla/collect_videos/<DATASET>/に残す。
 COUNT ?= 50
-collect-vla:
-	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make collect-vla TASK="Pick up the block" OBJECT="blue block")))
+vla-collect-automatic:
+	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make vla-collect-automatic TASK="Pick up the block" OBJECT="blue block")))
 	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="blue block")))
 	$(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop auto_collect --ros-args -p dataset:=$(DATASET) -p task:='$(TASK)' -p object:='$(OBJECT)' -p scene:='$(SCENE)' -p count:=$(COUNT) $(if $(HEAD_POSE),-p head_pose:=[$(HEAD_POSE)])"
 
-# 学習したポリシー(POLICY)に、ランダムに置いた積み木をCOUNT本つかませて、成功・失敗のどちらもdata/vla/raw/<DATASET>に記録する。
+# 強化学習のROUND回目の経験を集める。RL_POLICY(学習の名前)に、ランダムに置いた積み木をCOUNT本つかませて、
+# 成功・失敗のどちらもdata/vla/raw/rollout_c1_r<ROUND>に記録する(数回に分けて集めると番号が続く)。
 # 行き詰まるとMoveItでつかみ直し、それも記録する(episode.jsonのkindがpolicy・intervention)。COLORは検出の色の絞り込み(空なら絞らない)。
 # MoveItでもつかめないとdata/vla/rollout/<DATASET>/need_humanを作って待つ。積み木を寝かせて置き、そのファイルを消すと続く。
 # ROLLOUT_ARGSでauto_rolloutのパラメータを足す(例: "-p hard_ratio:=0.5"で半分の本を車体に近い場所に横向きで置く)。
-COLOR ?= blue
+# 赤い積み木は手首カメラでorangeと判定されるため、COLORの既定はOBJECTの最初の語で、redなら絞らない。
+COLOR ?= $(filter-out red,$(firstword $(OBJECT)))
 ROLLOUT_ARGS ?=
-rollout-vla:
+ROLLOUT_TASK  = $(or $(TASK),Pick up the block)
+vla-rl-rollout: DATASET = rollout_c1_r$(ROUND)
+vla-rl-rollout: POLICY = $(RL_CHECKPOINT)
+vla-rl-rollout: TASK = $(if $(filter %_adv,$(RL_POLICY)),$(ADV_TASK))
+vla-rl-rollout:
 	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="red block")))
-	@$(VLA_PYTHON) server/vla/policy_server.py $(POLICY) $(POLICY_ARGS) & server=$$!; \
-	trap "kill $$server 2>/dev/null" EXIT INT TERM; \
-	$(VLA_PYTHON) -c "import socket,sys,time; end=time.time()+120; ok=lambda: socket.socket().connect_ex(('127.0.0.1',5555))==0; \
-	[time.sleep(1) for _ in iter(lambda: ok() or time.time()>end, True)]; sys.exit(0 if ok() else 'policy server did not start')" && \
-	$(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && \
-	  ros2 run amr_teleop auto_rollout --ros-args -p dataset:=$(DATASET) -p task:='$(or $(TASK),Pick up the block)' \
+	$(VLA_PYTHON) server/vla/serve_policies.py $(POLICY) --policy-args='$(POLICY_ARGS)' --first-port 5555 \
+	  --watch data/vla/rollout/$(DATASET) --restart-camera '$(RESTART_WRIST_CAMERA)' -- \
+	  $(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && \
+	  ros2 run amr_teleop auto_rollout --ros-args -p dataset:=$(DATASET) -p task:='\"$(ROLLOUT_TASK)\"' \
 	  -p object:='$(OBJECT)' -p color:='\"$(COLOR)\"' -p count:=$(COUNT) -p head_pose:='[$(or $(HEAD_POSE),-0.077$(comma)-0.86)]' \
 	  -p policy_names:='[$(word 4,$(subst /, ,$(POLICY)))]' -p policy_ports:='[5555]' -p eval_dir:=/data/vla/rollout/$(DATASET) $(ROLLOUT_ARGS)"
 
-# お手本とmake rollout-vlaの記録(VALUE_RAW、data/vla/raw/からのフォルダを空白区切り)で価値関数を学習し、
+# お手本とmake vla-rl-rolloutの記録(VALUE_RAW、data/vla/raw/からのフォルダを空白区切り)で価値関数を学習し、
 # 各エピソードにadvantage.json(コマごとの有利さ)を書く。価値関数はdata/vla/value/<VALUE>。
 VALUE     ?= value
 VALUE_RAW ?=
@@ -184,12 +188,12 @@ vla-value:
 	$(if $(VALUE_RAW),,$(error VALUE_RAW にお手本とロールアウトのデータセット名を空白区切りで渡してください))
 	cd server/vla && $(VLA_PYTHON) value.py $(addprefix $(CURDIR)/data/vla/raw/,$(VALUE_RAW)) --out $(CURDIR)/data/vla/value/$(VALUE)
 
-# make record-vlaで記録したデータセットの一覧(DATASETを渡すとそのエピソードの一覧)。日時・本数・物・メモを出す。
+# make vla-collect-manualで記録したデータセットの一覧(DATASETを渡すとそのエピソードの一覧)。日時・本数・物・メモを出す。
 # lessで開く(画面に収まればそのまま出す。長ければスクロール、/で検索、qで抜ける)。
 vla-list:
 	@python3 server/vla/list_episodes.py data/vla/raw $(if $(filter command line,$(origin DATASET)),$(DATASET)) | less -FRXS
 
-# make record-vlaで記録したエピソードを見る。DATASETの全エピソード、EPISODE=<番号>でその1本、FAILED=1で失敗として保存した方。
+# make vla-collect-manualで記録したエピソードを見る。DATASETの全エピソード、EPISODE=<番号>でその1本、FAILED=1で失敗として保存した方。
 # vla-videoは頭部|手首カメラを並べたmp4をdata/vla/videos/<DATASET>/に作って再生する(作った後に記録が変わっていなければ作り直さない)。
 # vla-imagesは始める時の画像(物を測っていれば枠で囲んだ画像と切り出し)を開く。EPISODEなしでは1本につき1枚ずつめくる。
 EPISODE      ?=
@@ -232,7 +236,7 @@ run-policy:
 	[time.sleep(1) for _ in iter(lambda: ok() or time.time()>end, True)]; sys.exit(0 if ok() else 'policy server did not start')" && \
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && ros2 run amr_teleop policy_runner $(if $(TASK),--ros-args -p task:='$(TASK)')"
 
-# make record-vlaの記録(data/vla/raw/<DATASET>)をLeRobotデータセットdata/vla/lerobot/<DATASET>に変える。
+# make vla-collect-manual・vla-collect-automaticの記録(data/vla/raw/<DATASET>)をLeRobotデータセットdata/vla/lerobot/<DATASET>に変える。
 # RAWSにdata/vla/raw/からのフォルダを空白区切りで並べると、それらをまとめて変える。CONVERT_ARGSの例:
 # "--only-success"(ロールアウトの失敗を入れない)、"--advantage"(make vla-valueの有利さを指示文に足す)。
 RAWS ?=
@@ -260,13 +264,78 @@ TRAIN_ARGS_smolvla = --policy.path=lerobot/smolvla_base --policy.empty_cameras=1
   '--rename_map={"observation.images.head": "observation.images.camera1", "observation.images.wrist": "observation.images.camera2"}'
 TRAIN_ARGS_act = --policy.type=act --policy.chunk_size=30 --policy.n_action_steps=30 --batch_size=16 --steps=$(or $(STEPS),30000)
 vla-train:
-	@test -d data/vla/lerobot/$(DATASET) || { echo "data/vla/lerobot/$(DATASET) が無い(make vla-convert・sim-convert・vla-mergeで作る)"; exit 1; }
+	@test -d data/vla/lerobot/$(DATASET) || { echo "data/vla/lerobot/$(DATASET) が無い(make vla-convert・vla-sim-convert・vla-mergeで作る)"; exit 1; }
 	@test ! -e data/vla/train/$(JOB) || { echo "data/vla/train/$(JOB) が既にある(JOB=<別の名前>を渡す)"; exit 1; }
 	$(VLA_BIN)lerobot-train $(TRAIN_ARGS_$(POLICY_TYPE)) \
 	  --dataset.repo_id=diegobot/$(DATASET) --dataset.root=data/vla/lerobot/$(DATASET) --dataset.image_transforms.enable=true \
 	  --policy.device=cuda --policy.push_to_hub=false --wandb.enable=false \
 	  $(if $(EXCLUDE_EPISODES),--dataset.exclude_episodes='[$(EXCLUDE_EPISODES)]') \
 	  --output_dir=data/vla/train/$(JOB) --job_name=$(JOB) 2>&1 | tee data/vla/train_$(JOB).log
+
+# 学習したポリシー(EVAL_JOBS、data/vla/train/からの学習の名前を空白区切り)を、MoveItで積み木を置いた同じ場所で続けて試す。
+# 頭部・手首カメラのコマと成否の推定をdata/vla/eval/<EVAL_RUN>/r<回>/<学習の名前>/pos<N>/に残す。ROUNDSの回だけ全部の場所を回す。
+# 続きから回すにはROUNDSとTRIALS(場所の番号、カンマ区切り)を残りだけにする。EVAL_TASKSは学習の名前と同じ順の指示文を
+# 「|」で区切ったもの(空の所はTASK)。先にmake perceptionとmake behaviorsを起動しておく。
+EVAL_JOBS      ?=
+EVAL_TASKS     ?=
+EVAL_RUN       ?=
+ROUNDS         ?= 1 2
+TRIALS         ?=
+EVAL_POSITIONS ?= 0.126,0.138,66.0,0.164,0.073,-75.0,0.111,0.053,-39.0,0.181,0.128,39.0,0.199,0.099,-5.0
+EVAL_PORT      ?= 5560
+EVAL_PORTS      = $(shell seq -s, $(EVAL_PORT) $$(($(EVAL_PORT) + $(words $(EVAL_JOBS)) - 1)))
+RESTART_WRIST_CAMERA = ssh $(PI_USER)@$(PI_HOST) docker restart diegobot_hp60c
+vla-eval:
+	$(if $(EVAL_JOBS),,$(error EVAL_JOBS に比べる学習の名前を空白区切りで渡してください))
+	$(if $(EVAL_RUN),,$(error EVAL_RUN に評価の名前を渡してください(例: EVAL_RUN=smolvla_red_50v100_$(shell date +%Y%m%d))))
+	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="red block")))
+	$(VLA_PYTHON) server/vla/serve_policies.py $(foreach j,$(EVAL_JOBS),data/vla/train/$(j)/checkpoints/last/pretrained_model) \
+	  --policy-args='$(POLICY_ARGS)' --first-port $(EVAL_PORT) --watch data/vla/eval/$(EVAL_RUN) --restart-camera '$(RESTART_WRIST_CAMERA)' -- \
+	  $(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && \
+	  ros2 run amr_teleop auto_eval --ros-args -p object:='$(OBJECT)' -p color:='\"$(COLOR)\"' \
+	  -p task:='\"$(or $(TASK),Pick up the block)\"' -p policy_tasks:='\"$(EVAL_TASKS)\"' \
+	  -p head_pose:='[$(or $(HEAD_POSE),-0.077$(comma)-0.86)]' -p eval_dir:=/data/vla/eval/$(EVAL_RUN) \
+	  -p policy_names:='[$(subst $(space),$(comma),$(strip $(EVAL_JOBS)))]' -p policy_ports:='[$(EVAL_PORTS)]' -p port:=$(EVAL_PORT) \
+	  -p rounds:='[$(subst $(space),$(comma),$(strip $(ROUNDS)))]' -p positions:='[$(EVAL_POSITIONS)]' \
+	  $(if $(TRIALS),-p trials:='[$(TRIALS)]')"
+
+# 実機の経験での強化学習(C1、RECAPに近い形)を、回(ROUND)ごとに次の順で回す。名前は回の番号から決まる。
+#   make vla-rl-rollout ROUND=1 OBJECT="red block" COUNT=30  経験を集める(data/vla/raw/rollout_c1_r<ROUND>)
+#   make vla-rl-train ROUND=1  価値関数→FBC・C1のデータセット→学習(smolvla_c1_r<ROUND>_fbc・_adv)。1回目からROUND回目までの全部の経験を使う
+#   make vla-rl-eval ROUND=1 OBJECT="red block"  B(RL_BASE)・FBC・C1を同じ回のauto_evalで比べる。C1だけ指示文にADV_TASKを使う
+# 経験はRL_POLICYで集める(既定はB。前の回のC1で集めるならRL_POLICY=smolvla_c1_r1_adv)。
+ROUND         ?= 1
+RL_BASE       ?= smolvla_pick_block_auto_black_100
+RL_DEMOS      ?= pick_block_auto_black
+RL_POLICY     ?= $(RL_BASE)
+ADV_TASK      := Pick up the block. Advantage: positive
+RL_CHECKPOINT  = data/vla/train/$(RL_POLICY)/checkpoints/last/pretrained_model
+RL_RAWS        = $(RL_DEMOS) $(foreach n,$(shell seq 1 $(ROUND)),rollout_c1_r$(n))
+RL_NAME        = c1_r$(ROUND)
+# SmolVLAの学習は約11GB使う。物体検出(make perception)と一緒だと16GBに収まらず途中で止まる。
+RL_TRAIN_FREE_MIB ?= 12500
+
+vla-rl-train:
+	@free=$$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -n 1); \
+	test $$free -ge $(RL_TRAIN_FREE_MIB) || { echo "GPUの空きが$${free}MiBしかない。make perception・推論サーバーなどGPUを使うものを止めてから回す"; exit 1; }
+	@echo "使う記録: $(RL_RAWS)"
+	@if test -d data/vla/lerobot/pick_block_$(RL_NAME)_adv; then echo "pick_block_$(RL_NAME)_adv は既にあるので価値関数を飛ばす"; \
+	else $(MAKE) vla-value VALUE=$(RL_NAME) VALUE_RAW="$(RL_RAWS)"; fi
+	@for kind in fbc adv; do \
+	  if test -d data/vla/lerobot/pick_block_$(RL_NAME)_$$kind; then echo "pick_block_$(RL_NAME)_$$kind は既にあるので変換を飛ばす"; \
+	  else $(MAKE) vla-convert DATASET=pick_block_$(RL_NAME)_$$kind RAWS="$(RL_RAWS)" \
+	    CONVERT_ARGS=$$(test $$kind = fbc && echo --only-success || echo --advantage) || exit 1; fi; \
+	done
+	@for kind in fbc adv; do \
+	  job=smolvla_$(RL_NAME)_$$kind; \
+	  if test -d data/vla/train/$$job/checkpoints/last; then echo "$$job は学習済みなので飛ばす"; continue; fi; \
+	  $(MAKE) vla-train POLICY_TYPE=smolvla DATASET=pick_block_$(RL_NAME)_$$kind JOB=$$job; \
+	  test -d data/vla/train/$$job/checkpoints/last || { echo "$$job の学習が終わらなかった(data/vla/train_$$job.log を見る)"; exit 1; }; \
+	done
+
+vla-rl-eval:
+	$(MAKE) vla-eval EVAL_JOBS="$(RL_BASE) smolvla_$(RL_NAME)_fbc smolvla_$(RL_NAME)_adv" EVAL_TASKS="||$(ADV_TASK)" \
+	  EVAL_RUN=$(or $(EVAL_RUN),$(RL_NAME)_$(firstword $(OBJECT))_$(shell date +%Y%m%d))
 
 # シミュレーター(Isaac Lab)の記録(HDF5)を画面で再生し、頭部|手首カメラの動画もdata/vla/isaac/videosに保存する。
 # SIM_DEMOSで本を選ぶ(例: SIM_DEMOS="demo_0 demo_13"、空なら全部)。SIM_VIEW=0なら画面を出さず動画だけ作る。
@@ -275,7 +344,7 @@ ISAACLAB    ?= $(HOME)/IsaacLab
 SIM_DATASET ?= data/vla/isaac/demos/pick_block_v2_generated_test.hdf5
 SIM_DEMOS   ?=
 SIM_VIEW    ?= 1
-sim-replay:
+vla-sim-replay:
 	cd $(ISAACLAB) && PATH="$(ISAAC_BIN):$$(echo "$$PATH" | tr ':' '\n' | grep -v platformio | paste -sd:)" OMNI_KIT_ACCEPT_EULA=yes \
 	  python $(CURDIR)/server/vla/isaac/render_demos.py $(CURDIR)/$(SIM_DATASET) --out $(CURDIR)/data/vla/isaac/videos \
 	  $(if $(SIM_DEMOS),--demos $(SIM_DEMOS)) $(if $(filter 1,$(SIM_VIEW)),--viz kit --realtime)
@@ -285,25 +354,25 @@ ISAAC_ENV = cd $(ISAACLAB) && export PATH="$(ISAAC_BIN):$$(echo "$$PATH" | tr ':
 MIMIC = scripts/imitation_learning/isaaclab_mimic
 SIM_RAW = data/vla/isaac/raw
 
-# make record-vlaのシミュレーター版。SO-101リーダーアーム(開発機のUSB)でシミュレーターの腕を動かし、Mimicの元の記録を作る。
-# DATASET・TASK・SCENEとキー(Enter・f・x・n・q)はmake record-vlaと同じ。積み木は1本ごとに置き直す。
+# make vla-collect-manualのシミュレーター版。SO-101リーダーアーム(開発機のUSB)でシミュレーターの腕を動かし、Mimicの元の記録を作る。
+# DATASET・TASK・SCENEとキー(Enter・f・x・n・q)はmake vla-collect-manualと同じ。積み木は1本ごとに置き直す。
 # 同じDATASETなら続きとして足し、違うDATASETなら別のデータセットになる。起動ごとにdata/vla/isaac/raw/<DATASET>/<開始日時>.hdf5
 # (失敗は<開始日時>_failed.hdf5)に保存し、終わるたびに成功の全部をdata/vla/isaac/raw/<DATASET>.hdf5へまとめ直す。
-sim-record-vla:
-	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make sim-record-vla DATASET=pick_block_sim TASK="Pick up the block")))
+vla-sim-collect-manual:
+	$(if $(TASK),,$(error TASK に学習に使う指示文を渡してください(例: make vla-sim-collect-manual DATASET=pick_block_sim TASK="Pick up the block")))
 	$(ISAAC_ENV); \
 	  python $(CURDIR)/server/vla/isaac/record_teleop.py --viz kit --dataset_dir $(CURDIR)/$(SIM_RAW)/$(DATASET) --task '$(TASK)' --scene '$(SCENE)'; \
 	  parts=$$(ls $(CURDIR)/$(SIM_RAW)/$(DATASET)/*[0-9].hdf5 2>/dev/null); \
 	  [ -z "$$parts" ] || python $(CURDIR)/server/vla/isaac/merge_sessions.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 $$parts
 
-# make sim-record-vlaの記録(DATASET)からMimicで置き場所を変えた記録を作る(頭部・手首カメラの画像と見た目の散らし付き)。
+# make vla-sim-collect-manualの記録(DATASET)からMimicで置き場所を変えた記録を作る(頭部・手首カメラの画像と見た目の散らし付き)。
 # 区切りの注釈を付け直してから、成功をNUM本集める(途中で失敗したら出力を消す)。LIGHTは照明の明るさ。出力はdata/vla/isaac/mimic/<DATASET>_light<LIGHT>.hdf5。
 NUM      ?= 50
 LIGHT    ?= 600
 NUM_ENVS ?= 4
 SIM_MIMIC_OUT = $(CURDIR)/data/vla/isaac/mimic/$(DATASET)_light$(LIGHT).hdf5
-sim-mimic:
-	@test -f $(SIM_RAW)/$(DATASET).hdf5 || { echo "$(SIM_RAW)/$(DATASET).hdf5 が無い(先に make sim-record-vla DATASET=$(DATASET))"; exit 1; }
+vla-sim-collect-mimic:
+	@test -f $(SIM_RAW)/$(DATASET).hdf5 || { echo "$(SIM_RAW)/$(DATASET).hdf5 が無い(先に make vla-sim-collect-manual DATASET=$(DATASET))"; exit 1; }
 	@test ! -e $(SIM_MIMIC_OUT) || { echo "$(SIM_MIMIC_OUT) が既にある(消すかLIGHT・DATASETを変える)"; exit 1; }
 	$(ISAAC_ENV) && mkdir -p $(dir $(SIM_MIMIC_OUT)) && \
 	  python $(MIMIC)/annotate_demos.py --task Diegobot-PickBlock-Joint-Mimic-v0 --external_callback diegobot_tasks.register --auto \
@@ -314,11 +383,11 @@ sim-mimic:
 	  python $(CURDIR)/server/vla/isaac/copy_task.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 $(SIM_MIMIC_OUT) \
 	  || { rm -f $(SIM_MIMIC_OUT); exit 1; }
 
-# make sim-record-vlaの記録(DATASET)そのものに、頭部・手首カメラの画像を付ける(Mimicを使わない場合と比べるため)。
-# 記録の動きをそのまま再生し、見た目はsim-mimicと同じように散らす。出力はdata/vla/isaac/rendered/<DATASET>_light<LIGHT>.hdf5。
+# make vla-sim-collect-manualの記録(DATASET)そのものに、頭部・手首カメラの画像を付ける(Mimicを使わない場合と比べるため)。
+# 記録の動きをそのまま再生し、見た目はvla-sim-collect-mimicと同じように散らす。出力はdata/vla/isaac/rendered/<DATASET>_light<LIGHT>.hdf5。
 SIM_RENDER_OUT = $(CURDIR)/data/vla/isaac/rendered/$(DATASET)_light$(LIGHT).hdf5
-sim-render:
-	@test -f $(SIM_RAW)/$(DATASET).hdf5 || { echo "$(SIM_RAW)/$(DATASET).hdf5 が無い(先に make sim-record-vla DATASET=$(DATASET))"; exit 1; }
+vla-sim-render:
+	@test -f $(SIM_RAW)/$(DATASET).hdf5 || { echo "$(SIM_RAW)/$(DATASET).hdf5 が無い(先に make vla-sim-collect-manual DATASET=$(DATASET))"; exit 1; }
 	@test ! -e $(SIM_RENDER_OUT) || { echo "$(SIM_RENDER_OUT) が既にある(消すかLIGHT・DATASETを変える)"; exit 1; }
 	$(ISAAC_ENV) && mkdir -p $(dir $(SIM_RENDER_OUT)) && \
 	  DIEGOBOT_LIGHT=$(LIGHT) python $(CURDIR)/server/vla/isaac/render_sources.py $(CURDIR)/$(SIM_RAW)/$(DATASET).hdf5 --dataset $(SIM_RENDER_OUT) && \
@@ -327,14 +396,14 @@ sim-render:
 
 # シミュレーターの記録(HDF5、画像付き)をLeRobotデータセットdata/vla/lerobot/<DATASET>に変える(SIM_DATASETは複数可)。
 # 指示文は記録に残したものを使う(残っていない記録ではTASKを渡す)。
-sim-convert:
+vla-sim-convert:
 	$(VLA_PYTHON) server/vla/isaac/hdf5_to_lerobot.py $(SIM_DATASET) data/vla/lerobot/$(DATASET) $(if $(TASK),--task '$(TASK)')
 
 # 学習したポリシーをシミュレーターで動かし、積み木をつかめた回数を数える(推論サーバーはmake run-policyと同じもの)。
 # 既定は3×3の置き場所×積み木の向き2通り。SIM_EVAL_ARGSで変える(例: "--random 20"、"--look random"、"--save_video")。
 # 結果はdata/vla/isaac/eval/<POLICYの学習の名前>/results.json。
 SIM_EVAL_ARGS ?=
-sim-eval:
+vla-sim-eval:
 	@$(VLA_PYTHON) server/vla/policy_server.py $(POLICY) $(POLICY_ARGS) & server=$$!; \
 	trap "kill $$server 2>/dev/null" EXIT INT TERM; \
 	$(VLA_PYTHON) -c "import socket,sys,time; end=time.time()+120; ok=lambda: socket.socket().connect_ex(('127.0.0.1',5555))==0; \
