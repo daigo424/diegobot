@@ -1,6 +1,6 @@
 """auto_evalが残した頭部・手首カメラのコマ(<試し>/head/*.jpg・wrist/*.jpg)を、左右に並べたmp4にする。
 
-    python eval_video.py data/vla/eval/<run>   # <run>/<ポリシー>/pos<N>/ごとに video.mp4 を作る
+    python eval_video.py data/vla/eval/<run>   # <run>/[r<回>/]<ポリシー>/pos<N>/ごとに video.mp4 を作る
 """
 import argparse
 import bisect
@@ -54,7 +54,7 @@ def main():
     ap.add_argument('run', type=Path)
     ap.add_argument('--fps', type=float, default=15.0)
     args = ap.parse_args()
-    for trial in sorted(p.parent for p in args.run.glob('*/pos*/head')):
+    for trial in sorted(p.parent for p in args.run.glob('**/pos*/head')):
         out = make_video(trial, args.fps)
         if out:
             print(out)
