@@ -36,6 +36,10 @@ class AutoEval(AutoCollector):
         self.runner = runner
         self.policy_names = p('policy_names', ['policy'])
         self.policy_ports = p('policy_ports', [5555])
+        # policy_namesと同じ順の、ポリシーごとの指示文を「|」で区切る。空の所はpolicy_runnerのtaskのまま。
+        self.policy_tasks = p('policy_tasks', '').split('|')
+        # 回の番号。0でなければeval_dirの下のr<番号>に分けて、全部の場所を番号の数だけ回す。
+        self.rounds = p('rounds', [0])
         # x, y[m], 向き[度]を並べたもの。
         flat = p('positions', [0.126, 0.138, 66.0])
         self.positions = [flat[i:i + 3] for i in range(0, len(flat), 3)]
@@ -216,7 +220,7 @@ class AutoEval(AutoCollector):
                 os.rename(path, f'{path}_aborted_{int(time.time())}')
             os.makedirs(path)
             print(f'--- {name} 場所{index} (x={x:.3f} y={y:.3f} 向き{yaw_deg:+.0f}°) {attempt}回目', flush=True)
-            result = {'policy': name, 'position': index, 'x': x, 'y': y, 'yaw_deg': yaw_deg,
+            result = {'policy': name, 'task': self.runner.task, 'position': index, 'x': x, 'y': y, 'yaw_deg': yaw_deg,
                       'attempt': attempt, 'started': time.time()}
             ok, message = self.ensure_placed(x, y, math.radians(yaw_deg))
             if not ok:
@@ -265,13 +269,22 @@ class AutoEval(AutoCollector):
     def loop(self):
         self.wait_for_gripper()
         wanted = [i for i in self.trials if i > 0]
-        for name, port in zip(self.policy_names, self.policy_ports):
-            for i, (x, y, yaw) in enumerate(self.positions, start=1):
-                if wanted and i not in wanted:
-                    continue
-                if not rclpy.ok():
-                    return
-                self.trial(name, int(port), i, x, y, yaw)
+        base_dir, base_task = self.output_dir, self.runner.task
+        for r in self.rounds:
+            if r > 0:
+                self.output_dir = os.path.join(base_dir, f'r{r}')
+                print(f'=== {r}回目', flush=True)
+            os.makedirs(self.output_dir, exist_ok=True)
+            for k, (name, port) in enumerate(zip(self.policy_names, self.policy_ports)):
+                task = self.policy_tasks[k] if k < len(self.policy_tasks) else ''
+                self.runner.task = task or base_task
+                for i, (x, y, yaw) in enumerate(self.positions, start=1):
+                    if wanted and i not in wanted:
+                        continue
+                    if not rclpy.ok():
+                        return
+                    self.trial(name, int(port), i, x, y, yaw)
+        self.runner.task = base_task
         # 持ったまま終わると、コントローラを戻す時に始める姿勢で離して車体の上や脇に落とし、次は人が置き直すことになる。
         if self.holding_block():
             x, y, yaw = self.positions[0]
