@@ -12,12 +12,13 @@ import threading
 import time
 
 import rclpy
-from amr_interfaces.action import PickObject, PlaceObject
+from amr_interfaces.action import ApproachObject, PickObject, PlaceObject
 from amr_manipulation.ros_util import execute
 from builtin_interfaces.msg import Duration
 from control_msgs.action import GripperCommand
 from geometry_msgs.msg import PointStamped
 from moveit_msgs.msg import MoveItErrorCodes
+from rclpy.action import ActionClient
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
@@ -58,6 +59,15 @@ class AutoEval(AutoCollector):
         self.max_pick_attempts = p('max_pick_attempts', 3)
         # 頭部カメラで測った物がこれより車体に近ければ、空振りした時も下がってからつかみ直す。
         self.near_x = p('near_x', 0.14)
+        # 測った物の中心がこれより遠ければ、下がらずに車体を近づける(下がるとさらに遠くなる)。
+        self.far_reach = p('far_reach', 0.21)
+        # 車体のふちに寄りかかって立った積み木は、もう少し下がると支えがなくなり床に倒れて寝る。
+        self.topple_distance = p('topple_distance', 0.05)
+        # 頭部カメラは赤をredと見分ける(手首カメラはorangeと見るためcolorを空にすることがある)。
+        self.approach_color = p('approach_color', '') or self.color or self.queries[0].split()[0]
+        self.approach_client = ActionClient(self, ApproachObject, '/behavior_server/approach')
+        self.approached = False
+        self.toppled = False
         self.frame_dir = None
         self.frame_lock = threading.Lock()
         for name, topic in (('head', '/head_camera/color/image_raw/compressed'),
@@ -181,6 +191,7 @@ class AutoEval(AutoCollector):
                 code, message = self.run_pick(None)
             if code == PickObject.Result.SUCCESS:
                 self.return_forward()
+                self.approached = self.toppled = False
                 return True
             print(f'MoveItでつかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
             self.placed = None
@@ -188,10 +199,51 @@ class AutoEval(AutoCollector):
             near = target is None or target.obb_pose.pose.position.x < self.near_x
             if (code in (PickObject.Result.NOT_FOUND, PickObject.Result.OUT_OF_REACH)
                     or (code == PickObject.Result.GRASP_FAILED and near)):
-                if self.back_up_once() and attempt == self.max_pick_attempts - 1:
-                    # 最後の回の後に下がっても、つかみ直す回が残らない。
+                if self.is_far(target):
+                    moved = self.approach_once()
+                else:
+                    moved = self.back_up_once() or self.topple_once()
+                if moved and attempt == self.max_pick_attempts - 1:
+                    # 最後の回の後に動いても、つかみ直す回が残らない。
                     return self.acquire_after_back_up()
         return False
+
+    def is_far(self, target):
+        """つかむ物(測れなければ頭部カメラで見えた一番確かな物)が、腕の届く所より遠いか。"""
+        if target is None:
+            seen = [o for o in self.recorder.found_objects if o.obb_valid and o.position.header.frame_id == 'base_link'
+                    and o.color == self.approach_color]
+            if not seen:
+                return False
+            target = max(seen, key=lambda o: o.score)
+        c = target.obb_pose.pose.position
+        return math.hypot(c.x, c.y) > self.far_reach
+
+    def approach_once(self):
+        """届かない所の積み木の前へ車体を動かす(1つの積み木につき1回)。"""
+        if self.approached or not self.approach_client.wait_for_server(timeout_sec=1.0):
+            return False
+        self.approached = True
+        self.show('approach')
+        goal = ApproachObject.Goal(queries=self.queries, color=self.approach_color)
+        handle = wait_future(self.approach_client.send_goal_async(goal), 10.0)
+        if handle is None or not handle.accepted:
+            return False
+        res = wait_future(handle.get_result_async(), 120.0)
+        ok = res is not None and res.result.error_code == ApproachObject.Result.SUCCESS
+        print(f'車体を積み木へ近づけた({res.result.message})' if ok else
+              f'車体を積み木へ近づけられなかった({res.result.message if res else "no result"})', flush=True)
+        # 近づいた後の車体から見て戻る距離は分からないので、下がった分は戻らない。
+        self.backed = 0.0
+        self.placed = None
+        return ok
+
+    def topple_once(self):
+        """下がった後もつかめない時に、もう少し下がって車体のふちに寄りかかった積み木を倒す。"""
+        if self.toppled or self.backed < self.back_up_distance / 2:
+            return False
+        self.toppled = True
+        return self.back_up(self.topple_distance) > 0.0
 
     def acquire_after_back_up(self):
         target, _ = self.measure()
@@ -200,6 +252,7 @@ class AutoEval(AutoCollector):
         code, message = self.run_pick(target)
         if code == PickObject.Result.SUCCESS:
             self.return_forward()
+            self.approached = self.toppled = False
             return True
         print(f'下がった後もMoveItでつかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
         return False
