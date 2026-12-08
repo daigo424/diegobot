@@ -81,6 +81,7 @@ class AutoCollector(Node):
         self.max_failures = p('max_failures', 3)
         # 車体のすぐ前へ押された積み木はつかめないため、これだけ下がってつかみ直す(make behaviorsで起動したときだけ)。
         self.back_up_distance = p('back_up_distance', 0.1)
+        self.return_margin = p('return_margin', 0.02)
         seed = p('seed', 0)
         self.rng = random.Random(seed or None)
 
@@ -319,7 +320,8 @@ class AutoCollector(Node):
     def return_forward(self):
         """積み木を持っている間に、下がった分だけ前へ戻る(床の積み木を押さないよう、持っている時だけ呼ぶ)。"""
         if self.backed > 0.02:
-            self.back_up(-self.backed)
+            # back_upは残りが許容差(distance_tolerance)以内になると止まるので、その分を足さないと毎回手前で止まり車体が後ろへずれていく。
+            self.back_up(-(self.backed + self.return_margin))
 
     def ask(self, text):
         print(f'{text} 直したらEnter、やめるならq+Enter', flush=True)
