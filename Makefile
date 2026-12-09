@@ -276,6 +276,8 @@ vla-train:
 # 頭部・手首カメラのコマと成否の推定をdata/vla/eval/<EVAL_RUN>/r<回>/<学習の名前>/pos<N>/に残す。ROUNDSの回だけ全部の場所を回す。
 # 続きから回すにはROUNDSとTRIALS(場所の番号、カンマ区切り)を残りだけにする。EVAL_TASKSは学習の名前と同じ順の指示文を
 # 「|」で区切ったもの(空の所はTASK)。先にmake perceptionとmake behaviorsを起動しておく。
+# EVAL_JOBSにmoveitを入れると、比べる元としてポリシーの代わりにMoveItでつかむ(推論サーバーは起動しない)。
+# EVAL_ARGSでauto_evalのパラメータを足す(例: "-p back_up_before_policy:=true"で車体のすぐ前の積み木は下がってから試す)。
 EVAL_JOBS      ?=
 EVAL_TASKS     ?=
 EVAL_RUN       ?=
@@ -283,13 +285,15 @@ ROUNDS         ?= 1 2
 TRIALS         ?=
 EVAL_POSITIONS ?= 0.126,0.138,66.0,0.164,0.073,-75.0,0.111,0.053,-39.0,0.181,0.128,39.0,0.199,0.099,-5.0
 EVAL_PORT      ?= 5560
-EVAL_PORTS      = $(shell seq -s, $(EVAL_PORT) $$(($(EVAL_PORT) + $(words $(EVAL_JOBS)) - 1)))
+EVAL_ARGS      ?=
+EVAL_SERVED     = $(filter-out moveit,$(EVAL_JOBS))
+EVAL_PORTS      = $(shell p=$(EVAL_PORT); for j in $(EVAL_JOBS); do if [ $$j = moveit ]; then printf '0,'; else printf "$$p,"; p=$$((p+1)); fi; done | sed 's/,$$//')
 RESTART_WRIST_CAMERA = ssh $(PI_USER)@$(PI_HOST) docker restart diegobot_hp60c
 vla-eval:
 	$(if $(EVAL_JOBS),,$(error EVAL_JOBS に比べる学習の名前を空白区切りで渡してください))
 	$(if $(EVAL_RUN),,$(error EVAL_RUN に評価の名前を渡してください(例: EVAL_RUN=smolvla_red_50v100_$(shell date +%Y%m%d))))
 	$(if $(OBJECT),,$(error OBJECT につかむ物を渡してください(例: OBJECT="red block")))
-	$(VLA_PYTHON) server/vla/serve_policies.py $(foreach j,$(EVAL_JOBS),data/vla/train/$(j)/checkpoints/last/pretrained_model) \
+	$(VLA_PYTHON) server/vla/serve_policies.py $(foreach j,$(EVAL_SERVED),data/vla/train/$(j)/checkpoints/last/pretrained_model) \
 	  --policy-args='$(POLICY_ARGS)' --first-port $(EVAL_PORT) --watch data/vla/eval/$(EVAL_RUN) --restart-camera '$(RESTART_WRIST_CAMERA)' -- \
 	  $(EXEC) -e TZ=Asia/Tokyo $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop check_arm && \
 	  ros2 run amr_teleop auto_eval --ros-args -p object:='$(OBJECT)' -p color:='\"$(COLOR)\"' \
@@ -297,7 +301,7 @@ vla-eval:
 	  -p head_pose:='[$(or $(HEAD_POSE),-0.077$(comma)-0.86)]' -p eval_dir:=/data/vla/eval/$(EVAL_RUN) \
 	  -p policy_names:='[$(subst $(space),$(comma),$(strip $(EVAL_JOBS)))]' -p policy_ports:='[$(EVAL_PORTS)]' -p port:=$(EVAL_PORT) \
 	  -p rounds:='[$(subst $(space),$(comma),$(strip $(ROUNDS)))]' -p positions:='[$(EVAL_POSITIONS)]' \
-	  $(if $(TRIALS),-p trials:='[$(TRIALS)]')"
+	  $(if $(TRIALS),-p trials:='[$(TRIALS)]') $(EVAL_ARGS)"
 
 # 実機の経験での強化学習(C1、RECAPに近い形)を、回(ROUND)ごとに次の順で回す。名前は回の番号から決まる。
 #   make vla-rl-rollout ROUND=1 OBJECT="red block" COUNT=30  経験を集める(data/vla/raw/rollout_c1_r<ROUND>)

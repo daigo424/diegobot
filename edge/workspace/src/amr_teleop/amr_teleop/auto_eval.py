@@ -27,6 +27,9 @@ from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from amr_teleop.auto_collect import ARM_JOINTS, PICK_NAMES, PLACE_NAMES, AutoCollector, wait_future
 from amr_teleop.policy_runner import PolicyClient, PolicyRunner
+
+# policy_namesにこの名前を入れると、ポリシーの代わりにMoveItでつかむ(推論サーバーは要らない)。
+MOVEIT_NAME = 'moveit'
 from amr_teleop.record_episodes import EpisodeRecorder
 
 
@@ -59,6 +62,9 @@ class AutoEval(AutoCollector):
         self.max_pick_attempts = p('max_pick_attempts', 3)
         # 頭部カメラで測った物がこれより車体に近ければ、空振りした時も下がってからつかみ直す。
         self.near_x = p('near_x', 0.14)
+        # ポリシーを動かす前に、置いた積み木がpolicy_near_xより近ければ下がる(車体のすぐ前は腕が届きにくく、お手本も少ない)。
+        self.back_up_before_policy = p('back_up_before_policy', False)
+        self.policy_near_x = p('policy_near_x', 0.12)
         # 測った物の中心がこれより遠ければ、下がらずに車体を近づける(下がるとさらに遠くなる)。
         self.far_reach = p('far_reach', 0.21)
         # 車体のふちに寄りかかって立った積み木は、もう少し下がると支えがなくなり床に倒れて寝る。
@@ -257,6 +263,18 @@ class AutoEval(AutoCollector):
         print(f'下がった後もMoveItでつかめなかった({PICK_NAMES.get(code, "NO_RESULT")}: {message})', flush=True)
         return False
 
+    def run_moveit(self):
+        """比べる元として、ポリシーの代わりに頭部カメラで測ってMoveItでつかむ(1回だけ、拾い直しはしない)。"""
+        self.runner.stop_reason = None
+        target, reason = self.measure()
+        if not self.go_home():
+            return False
+        if target is None:
+            print(f'頭部カメラで測れない({reason})。手首カメラで探してつかむ', flush=True)
+        code, message = self.run_pick(target)
+        print(f'MoveIt: {PICK_NAMES.get(code, "NO_RESULT")} {message}', flush=True)
+        return True
+
     def run_policy(self, port):
         r = self.runner
         r.client = PolicyClient('127.0.0.1', port)
@@ -285,7 +303,10 @@ class AutoEval(AutoCollector):
         return False
 
     def ensure_placed(self, x, y, yaw):
-        if not self.holding_block() and not self.acquire():
+        if self.holding_block():
+            # ポリシーの前に下がってつかめた時は、拾い直しを通らないので、ここで戻らないと置く場所がずれる。
+            self.return_forward()
+        elif not self.acquire():
             raise RuntimeError('積み木をMoveItでつかめないので止める(人が置き直す必要がある)')
         ok, message = self.place_at(x, y, yaw)
         if not ok and 'NOT_HOLDING' in message:
@@ -314,14 +335,22 @@ class AutoEval(AutoCollector):
                 return
             if not self.go_home():
                 raise RuntimeError('始める姿勢へ動かせない')
+            if self.back_up_before_policy and x < self.policy_near_x and self.back_up_once():
+                result['backed_up'] = self.backed
+                if not self.go_home():
+                    raise RuntimeError('始める姿勢へ動かせない')
             self.start_frames(path)
             time.sleep(1.0)
-            ran = self.run_policy(port)
+            if name == MOVEIT_NAME:
+                ran = self.run_moveit()
+            else:
+                ran = self.run_policy(port)
             time.sleep(1.0)
             self.stop_frames()
             reason = self.runner.stop_reason
             height = self.runner.fingertip_height()
-            holding = self.runner.holding()
+            # MoveItでつかんだ時はポリシーの指令が無いので、グリッパーの値で持っているかを見る。
+            holding = self.holding_block() if name == MOVEIT_NAME else self.runner.holding()
             self.runner.restore()
             if reason is not None:
                 result.update({'error': f'{reason} が途切れて止まった'})
