@@ -403,6 +403,53 @@ vla-sim-render:
 vla-sim-convert:
 	$(VLA_PYTHON) server/vla/isaac/hdf5_to_lerobot.py $(SIM_DATASET) data/vla/lerobot/$(DATASET) $(if $(TASK),--task '$(TASK)')
 
+# シミュレーター(Isaac Lab)で、積み木の位置が分かる画像なしの先生をPPOで学習する(環境はserver/vla/isaac/pick_block_rl.py)。
+# 学習の記録とチェックポイントは$(ISAACLAB)/logs/rsl_rl/diegobot_pick_block_teacher/<日時>/。RL_ITERSで回数を変える。
+# TEACHER_FROMにチェックポイント(model_<回>.pt)を渡すと、そこから続けて学習する(報酬を変えた時など)。
+# rsl_rlが学習の記録にgitの差分を残す時、git-lfsが無いと失敗するので、lfsのフィルターを外して呼ぶ。
+RL_ITERS     ?= 3000
+TEACHER_FROM ?=
+vla-rl-sim-train-teacher:
+	$(ISAAC_ENV) GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=filter.lfs.process GIT_CONFIG_VALUE_0= \
+	  GIT_CONFIG_KEY_1=filter.lfs.required GIT_CONFIG_VALUE_1=false && \
+	  python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task Diegobot-PickBlock-Teacher-v0 \
+	    --external_callback diegobot_tasks.register --max_iterations $(RL_ITERS) $(if $(TEACHER_FROM),--checkpoint $(TEACHER_FROM))
+
+# 先生(TEACHER、make vla-rl-sim-train-teacherのmodel_<回>.pt)を動かして持ち上げた回を記録し、照明500と750で
+# 頭部・手首カメラと見た目の散らしを付けて再生し直し、LeRobotデータセットdata/vla/lerobot/pick_block_sim_teacher
+# (指示文はTASK)とpick_block_sim_teacher_adv(指示文はADV_TASK、C1と混ぜる用)にする。
+# 先生は実機の腕のおよそ2倍の速さで動くので、目標値を時間方向に2倍に引き伸ばして記録する。
+# 再生し直すと持ち上がらない回があり捨てるので、照明ごとにSIM_COUNTより多めに記録する。
+TEACHER   ?=
+SIM_COUNT ?= 100
+SIM_TEACHER = pick_block_teacher
+vla-rl-sim-collect:
+	$(if $(TEACHER),,$(error TEACHER に先生のチェックポイント(model_<回>.pt)を渡してください))
+	for light in 500 750; do \
+	  test -f $(SIM_RAW)/$(SIM_TEACHER)_l$$light.hdf5 || ( $(ISAAC_ENV) && python $(CURDIR)/server/vla/isaac/record_teacher.py $(TEACHER) \
+	    --out $(CURDIR)/$(SIM_RAW)/$(SIM_TEACHER)_l$$light.hdf5 --episodes $$(( $(SIM_COUNT) * 13 / 10 )) --slow 2 \
+	    --task '$(or $(TASK),Pick up the block)' --seed $$light ) || exit 1; \
+	  test -f data/vla/isaac/rendered/$(SIM_TEACHER)_l$${light}_light$$light.hdf5 || \
+	    $(MAKE) vla-sim-render DATASET=$(SIM_TEACHER)_l$$light LIGHT=$$light || exit 1; \
+	done
+	$(MAKE) vla-sim-convert DATASET=pick_block_sim_teacher \
+	  SIM_DATASET="$(foreach l,500 750,data/vla/isaac/rendered/$(SIM_TEACHER)_l$(l)_light$(l).hdf5)"
+	$(VLA_PYTHON) server/vla/isaac/hdf5_to_lerobot.py $(foreach l,500 750,data/vla/isaac/rendered/$(SIM_TEACHER)_l$(l)_light$(l).hdf5) \
+	  data/vla/lerobot/pick_block_sim_teacher_adv --force-task '$(ADV_TASK)'
+
+# C2(実機のお手本RL_DEMOS_DATASET＋先生の記録pick_block_sim_teacher)と、C1+C2(C1のROUND回目のadvのデータセット
+# ＋指示文にAdvantage: positiveを付けた先生の記録)のSmolVLAを、それぞれまとめたデータセットから学習する(先にmake vla-rl-sim-collect)。
+RL_DEMOS_DATASET ?= pick_block_auto_black_100
+vla-rl-sim-train:
+	@free=$$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits | head -n 1); \
+	test $$free -ge $(RL_TRAIN_FREE_MIB) || { echo "GPUの空きが$${free}MiBしかない。make perception・推論サーバーなどGPUを使うものを止めてから回す"; exit 1; }
+	test -d data/vla/lerobot/pick_block_c2 || $(MAKE) vla-merge DATASET=pick_block_c2 DATASETS="$(RL_DEMOS_DATASET) pick_block_sim_teacher"
+	test -d data/vla/lerobot/pick_block_c1_r$(ROUND)_c2 || \
+	  $(MAKE) vla-merge DATASET=pick_block_c1_r$(ROUND)_c2 DATASETS="pick_block_c1_r$(ROUND)_adv pick_block_sim_teacher_adv"
+	test -d data/vla/train/smolvla_c2/checkpoints/last || $(MAKE) vla-train POLICY_TYPE=smolvla DATASET=pick_block_c2 JOB=smolvla_c2
+	test -d data/vla/train/smolvla_c1_r$(ROUND)_c2/checkpoints/last || \
+	  $(MAKE) vla-train POLICY_TYPE=smolvla DATASET=pick_block_c1_r$(ROUND)_c2 JOB=smolvla_c1_r$(ROUND)_c2
+
 # 学習したポリシーをシミュレーターで動かし、積み木をつかめた回数を数える(推論サーバーはmake run-policyと同じもの)。
 # 既定は3×3の置き場所×積み木の向き2通り。SIM_EVAL_ARGSで変える(例: "--random 20"、"--look random"、"--save_video")。
 # 結果はdata/vla/isaac/eval/<POLICYの学習の名前>/results.json。
