@@ -697,5 +697,6 @@ dify-down:
 # flutterはsnap経由でインストールされ/snap/binに入るが、呼び出し元シェルのPATHに
 # /snap/binが無いと"flutter: not found"になるため、ここで明示的に足す。
 # flutter installは入れる前に必ず古い版をアンインストールし、アプリの設定まで消えるため、adb install -rで上書きする。
+# -dでUSBの実機に入れる(止まったエミュレーターが一覧に残っていると、指定しないと入れる先を決められない)。
 android-install:
-	cd $(MOBILE_DIR) && PATH="$$PATH:/snap/bin" flutter build apk --release && adb install -r build/app/outputs/flutter-apk/app-release.apk
+	cd $(MOBILE_DIR) && PATH="$$PATH:/snap/bin" flutter build apk --release && adb -d install -r build/app/outputs/flutter-apk/app-release.apk
