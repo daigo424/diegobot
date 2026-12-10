@@ -1,5 +1,6 @@
 import copy
 import math
+import os
 import threading
 import time
 
@@ -99,6 +100,14 @@ class BehaviorServer(Node):
         self.turn_speed = p('turn_speed', 1.0).value
         self.min_turn_speed = p('min_turn_speed', 0.7).value
         self.turn_in_place_angle = p('turn_in_place_angle', 0.2).value
+        # 頭部カメラを振るだけでは真後ろが見えないため、前で見つからなければ車体を半回転して見回し直す。
+        self.turn_around = p('turn_around', True).value
+        # 車体がこれまでに回った角度の合計(左回りが正)。半回転はこれを減らす向きに回り、電源コード等を巻き込まないようにする。
+        # 起動し直しても続くようファイルに残す(コードを手でほどいたら消す)。
+        self.net_yaw_file = p('net_yaw_file', '/data/robot/net_yaw.txt').value
+        self.net_yaw, self.last_yaw, self.net_yaw_saved = self.load_net_yaw(), None, 0.0
+        # 遠くの青く光る照明などを積み木と見誤ることがあるため、探す時はこれより遠い物を除く[m]。
+        self.max_search_distance = p('max_search_distance', 1.5).value
         self.yaw_tolerance = p('yaw_tolerance', 0.05).value
         self.drive_speed = p('drive_speed', 0.16).value
         self.min_drive_speed = p('min_drive_speed', 0.11).value
@@ -180,6 +189,31 @@ class BehaviorServer(Node):
 
     def on_odom(self, msg):
         self.odom = msg
+        yaw = yaw_of(msg.pose.pose.orientation)
+        if self.last_yaw is not None:
+            step = math.atan2(math.sin(yaw - self.last_yaw), math.cos(yaw - self.last_yaw))
+            # オドメトリを起動し直した時の向きの飛びは、回ったのではないので数えない。
+            if abs(step) < 0.5:
+                self.net_yaw += step
+        self.last_yaw = yaw
+        if time.time() - self.net_yaw_saved > 2.0:
+            self.save_net_yaw()
+
+    def load_net_yaw(self):
+        try:
+            with open(self.net_yaw_file) as f:
+                return float(f.read())
+        except (OSError, ValueError):
+            return 0.0
+
+    def save_net_yaw(self):
+        self.net_yaw_saved = time.time()
+        try:
+            os.makedirs(os.path.dirname(self.net_yaw_file), exist_ok=True)
+            with open(self.net_yaw_file, 'w') as f:
+                f.write(f'{self.net_yaw:.4f}')
+        except OSError as e:
+            self.get_logger().warn(f'cannot save the total rotation: {e}', throttle_duration_sec=60.0)
 
     def on_scan(self, msg):
         self.scan = msg
@@ -219,8 +253,8 @@ class BehaviorServer(Node):
         name = req.target_name.strip()
         try:
             # 名前で指定されたときは色で絞らない(見分けは近づいてからVLMに任せ、色の判定で候補を落とさない)。
-            obj, message = self.search(goal_handle, req.queries, '' if name else req.color,
-                                       lambda stage, heading: SearchObject.Feedback(stage=stage, heading=heading))
+            obj, message = self.search_around(goal_handle, req.queries, '' if name else req.color,
+                                              lambda stage, heading: SearchObject.Feedback(stage=stage, heading=heading))
             result.message = message
             if obj is None:
                 result.error_code = SearchObject.Result.NOT_FOUND
@@ -250,16 +284,30 @@ class BehaviorServer(Node):
         """前に見つけた場所か見回して、除外の位置から離れた物を探し、(odom上の位置, 説明)を返す。"""
         obj, message = self.look_at_sighting(queries, color, exclude), ''
         if obj is None:
-            obj, message = self.search(goal_handle, queries, color, lambda s, _: fb('looking'), exclude)
+            obj, message = self.search_around(goal_handle, queries, color, lambda s, _: fb('looking'), exclude)
         else:
             self.get_logger().info('found the object again at the last sighting')
-        if obj is None and self.view == 'head' and self.arm_aside != self.head_arm_alt_pose:
-            # よけたアームの向こう側の物は頭部カメラから隠れるため、反対側へよけて見回し直す。見つかったら、
-            # 近づく間もその側へよけたままにする(戻すとまた隠れる)。
-            self.get_logger().info('nothing found; moving the arm to the other side and looking again')
-            self.arm_aside = self.head_arm_alt_pose
-            obj, message = self.search(goal_handle, queries, color, lambda s, _: fb('looking'), exclude)
         return (self.to_odom(obj) if obj is not None else None), message
+
+    def search_around(self, goal_handle, queries, color, feedback, exclude=()):
+        """見回し、見つからなければアームを反対側へよけて、それでもなければ車体を半回転して同じことをする。"""
+        for turn in ((False, True) if self.turn_around else (False,)):
+            if turn:
+                angle = -math.copysign(math.pi, self.net_yaw)
+                self.get_logger().info(f'nothing found; turning {math.degrees(angle):+.0f} deg (total rotation so far '
+                                       f'{math.degrees(self.net_yaw):+.0f} deg) and looking again')
+                self.turn_by(goal_handle, angle)
+            obj, message = self.search(goal_handle, queries, color, feedback, exclude)
+            if obj is None and self.view == 'head':
+                # よけたアームの向こう側の物は頭部カメラから隠れるため、反対側へよけて見回し直す。見つかったら、
+                # 近づく間もその側へよけたままにする(戻すとまた隠れる)。
+                self.get_logger().info('nothing found; moving the arm to the other side and looking again')
+                self.arm_aside = self.head_arm_alt_pose if self.arm_aside == self.head_arm_pose \
+                    else self.head_arm_pose
+                obj, message = self.search(goal_handle, queries, color, feedback, exclude)
+            if obj is not None:
+                return obj, message
+        return None, message
 
     def identify(self, name, queries, target, exclude):
         """手首カメラを物を見分けやすい姿勢にし、VLM(object_resolver)にnameの物かを確かめさせる。
@@ -352,7 +400,8 @@ class BehaviorServer(Node):
             time.sleep(self.settle_time)
             objects, message = find_objects(self.find_client, queries, color, self.find_attempts,
                                             self.search_min_score)
-            objects = [o for o in objects if not self.excluded(o, exclude)]
+            objects = [o for o in objects if not self.excluded(o, exclude)
+                       and math.hypot(o.position.point.x, o.position.point.y) <= self.max_search_distance]
             if objects:
                 self.last_found = objects
                 self.remember(objects[0])
@@ -786,6 +835,25 @@ class BehaviorServer(Node):
                 return
             time.sleep(0.05)
         self.get_logger().warn('the arm did not settle; judging obstacles with the latest scan')
+
+    def turn_by(self, goal_handle, angle):
+        """その場でangle[rad]だけ回る(正で左回り)。±πをまたいでも向きを見失わないよう、回った角度を積み上げる。"""
+        _, _, previous = self.current_pose()
+        turned, deadline = 0.0, time.time() + abs(angle) / self.min_turn_speed + 5.0
+        while True:
+            self.check_cancel(goal_handle)
+            _, _, yaw = self.current_pose()
+            turned += math.atan2(math.sin(yaw - previous), math.cos(yaw - previous))
+            previous = yaw
+            remaining = angle - turned
+            if abs(remaining) <= self.yaw_tolerance:
+                break
+            if time.time() > deadline:
+                raise Failed(SearchObject.Result.FAILED, 'turning around timed out')
+            speed = min(self.turn_speed, max(self.min_turn_speed, 1.5 * abs(remaining)))
+            self.publish(0.0, math.copysign(speed, remaining))
+            time.sleep(0.05)
+        self.stop()
 
     def arm_to(self, joints):
         code = move_joints(self.move_client, self.planning_group, self.arm_joints,
