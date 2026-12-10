@@ -115,6 +115,8 @@ class NavMap(Node):
             self.create_subscription(OccupancyGrid, '/map', self.on_slam_map, LATCHED)
             self.create_service(Trigger, '~/look_around', self.on_look_around, callback_group=group)
             self.create_service(Trigger, '~/save', self.on_save)
+            self.load_zones()
+            self.zones_pub.publish(String(data=json.dumps(self.zones, ensure_ascii=False)))
         else:
             self.nav_map_pub = self.create_publisher(OccupancyGrid, '/map', LATCHED)
             self.mask_pub = self.create_publisher(OccupancyGrid, '/keepout_filter_mask', LATCHED)
@@ -167,7 +169,7 @@ class NavMap(Node):
                 return
             self.manual_angle = math.radians(msg.data) - self.auto_angle
             self.publish_aligned()
-            self.write_meta()
+            self.keep_meta()
 
     def on_reset_angle(self, _, response):
         with self.lock:
@@ -176,7 +178,7 @@ class NavMap(Node):
                 return response
             self.manual_angle = 0.0
             self.publish_aligned()
-            self.write_meta()
+            self.keep_meta()
         response.success, response.message = True, f'angle reset to {math.degrees(self.auto_angle):.1f} deg'
         return response
 
@@ -255,6 +257,17 @@ class NavMap(Node):
         response.success, response.message = True, f'saved to {self.dir}'
         return response
 
+    def keep_meta(self):
+        """地図作りの間の角度は、保存した地図とは別の地図のものなので、保存するまで書かない。"""
+        if self.mode != 'mapping':
+            self.write_meta()
+
+    def load_zones(self):
+        path = os.path.join(self.dir, 'zones.json')
+        if os.path.exists(path):
+            with open(path) as f:
+                self.zones = json.load(f)
+
     def write_meta(self):
         if not os.path.isdir(self.dir):
             return
@@ -274,15 +287,14 @@ class NavMap(Node):
             self.get_logger().error(f'no saved map at {path}; make the map first')
             return
         d = np.load(path)
-        meta = json.load(open(os.path.join(self.dir, 'meta.json')))
-        zones = os.path.join(self.dir, 'zones.json')
+        with open(os.path.join(self.dir, 'meta.json')) as f:
+            meta = json.load(f)
         with self.lock:
             self.raw = (d['grid'], float(d['resolution']), d['origin'])
             self.auto_angle = math.radians(meta['auto_angle_deg'])
             self.manual_angle = math.radians(meta['manual_angle_deg'])
             self.last_pose = meta.get('last_pose')
-            if os.path.exists(zones):
-                self.zones = json.load(open(zones))
+            self.load_zones()
             self.publish_aligned()
         self.zones_pub.publish(String(data=json.dumps(self.zones, ensure_ascii=False)))
         self.get_logger().info(f'loaded {self.dir}: {len(self.zones["zones"])} keep-out zone(s), '
