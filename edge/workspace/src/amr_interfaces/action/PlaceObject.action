@@ -7,6 +7,9 @@ bool use_yaw
 float64 yaw
 # trueなら、置いた物を真上からつかみ直せる置き方だけにする。測る誤差の分(手前へずれた位置・向きのずれ)でも確かめる。
 bool check_regrasp
+# trueなら、短辺を真上から挟んでつかんだ物を、長辺を縦にして立てて置く(手首を横づかみの向きに起こして下ろす)。
+# positionの座標系の水平位置に置く。frame_idが空なら、アームの正面の届く所に置く。
+bool upright
 ---
 uint8 SUCCESS=0
 uint8 NOT_HOLDING=1

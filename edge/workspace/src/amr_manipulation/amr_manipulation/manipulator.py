@@ -88,6 +88,15 @@ class Manipulator(Node):
         self.side_height_ratio = p('side_height_ratio', 0.7).value
         self.side_gripper_open = p('side_gripper_open', 0.7).value
         self.side_lift = p('side_lift', 0.04).value
+        # 立てて置くとき、つかんだ所から物の下の端までの長さ(長辺の半分)。
+        self.upright_half_length = p('upright_half_length', 0.03).value
+        # 立てて置くときの傾き(浅い方から試す)。物も同じだけ傾くため、深いと置いたときに倒れる。床の近くでは水平には向けられない。
+        self.upright_pitches = np.radians(p('upright_pitches', [0.0, 5.0, 10.0, 15.0]).value)
+        # 位置を指定されないとき、アームの正面でこの範囲の前の距離(base_link)を遠い方から試す。浅い傾きで届くのはこの辺り。
+        self.upright_x_range = p('upright_x_range', [0.22, 0.30]).value
+        self.upright_lower = p('upright_lower', 0.04).value
+        self.upright_retreat = p('upright_retreat', 0.05).value
+        self.upright_raise = p('upright_raise', 0.06).value
         self.velocity_scaling = p('velocity_scaling', 0.5).value
         self.gripper_open = p('gripper_open', 1.4).value
         self.gripper_close = p('gripper_close', -0.1745).value
@@ -137,6 +146,9 @@ class Manipulator(Node):
         self.ik = TopDownIK(msg.data, self.base_frame, self.tip_link, self.roll_joint, tcp_offset=self.tcp_offset)
         self.side_ik = SideGraspIK(msg.data, self.base_frame, self.tip_link, tcp_offset=self.side_tcp_offset,
                                    up_axis=self.side_up_axis)
+        # 真上からつかんだ物は道具点にあり、長辺はside_up_axisに沿う。横づかみの向きにすれば長辺が縦になる。
+        self.upright_ik = SideGraspIK(msg.data, self.base_frame, self.tip_link, tcp_offset=self.tcp_offset,
+                                      up_axis=self.side_up_axis)
 
     def on_joint_states(self, msg):
         self.joints.update(zip(msg.name, msg.position))
@@ -369,19 +381,20 @@ class Manipulator(Node):
         return {'side': True, 'z': z, 'pitch': pitch, 'direction': direction, 'start': start, 'end': end,
                 'above': above[0]}
 
-    def solve_side(self, position, pitches=None, previous=None, direction=None):
+    def solve_side(self, position, pitches=None, previous=None, direction=None, ik=None):
         seeds = [previous] if previous else []
         seeds.append({n: self.joints.get(n, 0.0) for n in self.arm_joints})
         n = len(self.arm_joints)
         seeds += [dict(zip(self.arm_joints, self.side_seeds[i:i + n])) for i in range(0, len(self.side_seeds), n)]
-        return self.side_ik.solve(position, self.side_pitches if pitches is None else pitches, seeds, direction)
+        return (ik or self.side_ik).solve(position, self.side_pitches if pitches is None else pitches, seeds,
+                                          direction)
 
-    def move_side_linear(self, start, end, pitch, direction):
+    def move_side_linear(self, start, end, pitch, direction, ik=None):
         start, end = np.asarray(start, dtype=float), np.asarray(end, dtype=float)
         steps = max(2, int(np.ceil(np.linalg.norm(end - start) / 0.01)) + 1)
         qs, previous = [], None
         for t in np.linspace(0.0, 1.0, steps):
-            found = self.solve_side(start + t * (end - start), [pitch], previous, direction)
+            found = self.solve_side(start + t * (end - start), [pitch], previous, direction, ik)
             if found is None:
                 raise ArmFailed('planning', f'no side IK at {np.round(start + t * (end - start), 3)}')
             previous = found[0]
@@ -401,6 +414,8 @@ class Manipulator(Node):
             if req.release_here:
                 self.stage(goal_handle, PlaceObject, 'releasing')
                 self.grip(self.gripper_open)
+            elif req.upright:
+                self.place_upright(goal_handle, req)
             else:
                 line, surface = self.place_target(req.position)
                 held = self.held_tool_height if self.held_tool_height is not None else self.min_tool_z - self.floor_z
@@ -437,6 +452,55 @@ class Manipulator(Node):
         finally:
             self.busy = False
         return result
+
+    def plan_upright(self, xy, surface):
+        """xyの面に立てて置くため、横づかみの向きで物の真上upright_lowerから下ろし、離してから道具の向きに
+        upright_retreatだけ引き抜く道の(つかむ位置, 傾き, 向き)。届かなければNone。"""
+        z = max(surface + self.upright_half_length + self.place_clearance, self.side_min_z)
+        end = np.array([xy[0], xy[1], z])
+        found = self.solve_side(end, self.upright_pitches, ik=self.upright_ik)
+        if found is None:
+            return None
+        _, pitch, direction = found
+        back = end - self.upright_retreat * direction
+        for point in (end + [0.0, 0.0, self.upright_lower], back, back + [0.0, 0.0, self.upright_raise]):
+            if self.solve_side(point, [pitch], direction=direction, ik=self.upright_ik) is None:
+                return None
+        return end, pitch, direction
+
+    def place_upright(self, goal_handle, req):
+        if req.position.header.frame_id:
+            line, surface = self.place_target(req.position)
+            candidates = [line]
+        else:
+            # 横づかみの向きは付け根の鉛直軸を通る面の中でしか向けられないため、アームの正面に並べて試す。
+            surface = self.floor_z
+            y = self.upright_ik.pan_origin[1]
+            candidates = [(x, y) for x in np.arange(self.upright_x_range[1], self.upright_x_range[0] - 1e-6, -0.01)]
+        plan = next((r for r in (self.plan_upright(c, surface) for c in candidates) if r is not None), None)
+        if plan is None:
+            line = candidates[0]
+            raise ArmFailed('out_of_reach', f'cannot stand the object up at ({line[0]:.2f}, {line[1]:.2f})')
+        end, pitch, direction = plan
+        above = end + [0.0, 0.0, self.upright_lower]
+        self.get_logger().info(f'standing the object up at ({end[0]:.3f}, {end[1]:.3f}), tool at {end[2]:.3f} m, '
+                               f'{np.degrees(pitch):.0f} deg below horizontal')
+        self.stage(goal_handle, PlaceObject, 'approaching')
+        q = self.solve_side(above, [pitch], direction=direction, ik=self.upright_ik)[0]
+        self.move_to(q)
+        self.stage(goal_handle, PlaceObject, 'lowering')
+        self.move_side_linear(above, end, pitch, direction, self.upright_ik)
+        self.stage(goal_handle, PlaceObject, 'releasing')
+        self.grip(self.gripper_open)
+        self.stage(goal_handle, PlaceObject, 'lifting')
+        # 上へ抜くと開いた指の先が物の上の端に引っかかるため、指の向きに沿って手前へ抜く。
+        back = end - self.upright_retreat * direction
+        self.move_side_linear(end, back, pitch, direction, self.upright_ik)
+        # 引き抜いたままの低い姿勢は、MoveItの形では腕が車体に重なり計画を始められないため、上げてから戻る。
+        self.move_side_linear(back, back + [0.0, 0.0, self.upright_raise], pitch, direction, self.upright_ik)
+        self.grip(self.gripper_close)
+        self.stage(goal_handle, PlaceObject, 'retreating')
+        self.move_to(dict(zip(self.arm_joints, self.look_joints)))
 
     def check_regrasp(self, line, tool_z, yaw):
         """置いた物を、つかむ動作と同じ高さ・ひねりの選び方で真上からつかめるか確かめる。"""

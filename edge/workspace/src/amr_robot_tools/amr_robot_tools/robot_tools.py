@@ -40,6 +40,8 @@ class Target(BaseModel):
 class PlaceRequest(BaseModel):
     release_here: bool = Field(False, description='Just open the gripper where the arm is, instead of putting the '
                                                   'object down on the floor in front of the robot.')
+    upright: bool = Field(False, description='Stand the held block up on its short end on the floor in front of '
+                                             'the robot, instead of laying it down.')
 
 
 class BackUpRequest(BaseModel):
@@ -253,7 +255,8 @@ def create_app(node, api_key):
               summary='Put down the object being held on the floor in front of the robot, or just release it.')
     def place(req: PlaceRequest):
         node.target.drop()
-        status, message, result = node.run('place', PlaceObject, PlaceObject.Goal(release_here=req.release_here))
+        goal = PlaceObject.Goal(release_here=req.release_here, upright=req.upright)
+        status, message, result = node.run('place', PlaceObject, goal)
         if status in ('SUCCESS', 'NOT_HOLDING'):
             node.holding, node.held = False, None
         return reply(status, message, result)
