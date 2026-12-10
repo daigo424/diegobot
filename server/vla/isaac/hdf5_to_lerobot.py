@@ -23,6 +23,7 @@ def main():
     parser.add_argument('hdf5', type=Path, nargs='+', help='Isaac Lab datasets (successful episodes only)')
     parser.add_argument('out', type=Path)
     parser.add_argument('--task', help='instruction for episodes that do not keep one (make vla-sim-collect-manual and vla-sim-collect-mimic keep it)')
+    parser.add_argument('--force-task', help='instruction for every episode, replacing the kept one')
     parser.add_argument('--repo-id')
     parser.add_argument('--fps', type=int, default=15, help='frame rate of the real recordings')
     parser.add_argument('--overwrite', action='store_true')
@@ -52,7 +53,7 @@ def main():
             episode = f['data'][name]
             if not episode.attrs.get('success', True):
                 continue
-            task = episode.attrs.get('task', f['data'].attrs.get('task', args.task))
+            task = args.force_task or episode.attrs.get('task', f['data'].attrs.get('task', args.task))
             if task is None:
                 raise SystemExit(f'{path} {name} keeps no instruction; give --task')
             state = episode['obs/joint_pos'][::step].astype(np.float32)
