@@ -25,6 +25,8 @@ class RosbridgeService {
   final Future<String?> Function()? resolveHost;
   final ValueNotifier<bool> isConnected = ValueNotifier(false);
   final _subscriptions = <String, _Subscription>{};
+  final _pendingCalls = <String, Completer<Map<String, dynamic>>>{};
+  int _callId = 0;
 
   final _multicastLock = FlutterMulticastLock();
   WebSocketChannel? _channel;
@@ -115,7 +117,12 @@ class RosbridgeService {
   void _onMessage(dynamic data) {
     if (data is! String) return;
     final message = jsonDecode(data);
-    if (message is! Map<String, dynamic> || message['op'] != 'publish') return;
+    if (message is! Map<String, dynamic>) return;
+    if (message['op'] == 'service_response') {
+      _pendingCalls.remove(message['id'])?.complete(message);
+      return;
+    }
+    if (message['op'] != 'publish') return;
     final sub = _subscriptions[message['topic']];
     final msg = message['msg'];
     if (sub != null && msg is Map<String, dynamic>) sub.onMessage(msg);
@@ -158,6 +165,28 @@ class RosbridgeService {
       },
     });
     _channel?.sink.add(message);
+  }
+
+  void publish(String topic, String type, Map<String, dynamic> msg) {
+    if (!isConnected.value) return;
+    _channel?.sink.add(jsonEncode({'op': 'publish', 'topic': topic, 'type': type, 'msg': msg}));
+  }
+
+  /// サービスを呼び、rosbridgeのservice_response(result・values)を返す。つながっていないか時間切れならnull。
+  Future<Map<String, dynamic>?> callService(String service,
+      {Map<String, dynamic> args = const {}, Duration timeout = const Duration(seconds: 30)}) async {
+    if (!isConnected.value) return null;
+    final id = 'call_${_callId++}';
+    final completer = Completer<Map<String, dynamic>>();
+    _pendingCalls[id] = completer;
+    _channel?.sink.add(jsonEncode({'op': 'call_service', 'id': id, 'service': service, 'args': args}));
+    try {
+      return await completer.future.timeout(timeout);
+    } on TimeoutException {
+      return null;
+    } finally {
+      _pendingCalls.remove(id);
+    }
   }
 
   /// 結果は待たない(グリッパーのように、送ったらそのまま動き終わる指令に使う)。

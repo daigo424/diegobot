@@ -5,8 +5,9 @@ import '../services/settings_service.dart';
 import 'camera_screen.dart';
 import 'chat_screen.dart';
 import 'joystick_screen.dart';
+import 'map_screen.dart';
 
-/// 下のタブで「操縦」「カメラ」「チャット」を切り替える。タブを替えても、ロボットとの接続と会話は続ける。
+/// 下のタブで「操縦」「カメラ」「地図」「チャット」を切り替える。タブを替えても、ロボットとの接続と会話は続ける。
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -16,6 +17,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const _cameraTab = 1;
+  static const _mapTab = 2;
 
   final _rosbridge = RosbridgeService();
   // 物体検出はサーバーで動き、ラズパイのrosbridgeからは見えないことがあるため、探した結果の画像はサーバーのrosbridgeから受ける。
@@ -50,6 +52,8 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           JoystickScreen(rosbridge: _rosbridge),
           CameraScreen(rosbridge: _rosbridge, serverRosbridge: _serverRosbridge, active: _tab == _cameraTab),
+          // 地図のノードは開発機で動くため、サーバーのrosbridgeとやり取りする。
+          MapScreen(rosbridge: _serverRosbridge, active: _tab == _mapTab),
           const ChatScreen(),
         ],
       ),
@@ -60,6 +64,7 @@ class _HomeScreenState extends State<HomeScreen> {
           NavigationDestination(icon: Icon(Icons.gamepad_outlined), selectedIcon: Icon(Icons.gamepad), label: '操縦'),
           NavigationDestination(
               icon: Icon(Icons.videocam_outlined), selectedIcon: Icon(Icons.videocam), label: 'カメラ'),
+          NavigationDestination(icon: Icon(Icons.map_outlined), selectedIcon: Icon(Icons.map), label: '地図'),
           NavigationDestination(
               icon: Icon(Icons.chat_bubble_outline), selectedIcon: Icon(Icons.chat_bubble), label: 'チャット'),
         ],

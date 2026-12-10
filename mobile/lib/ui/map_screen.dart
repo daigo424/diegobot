@@ -1,0 +1,637 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+
+import '../services/rosbridge_service.dart';
+import 'connection_banner.dart';
+
+const _node = '/nav_map';
+// 角をつかんだとみなす、指と角の距離(画面の点)。
+const _cornerGrab = 28.0;
+// これより小さい長方形は、指が滑っただけとみなして作らない。
+const _minZoneSize = 0.1; // m
+
+class Zone {
+  Zone(this.id, this.x0, this.y0, this.x1, this.y1);
+
+  final String id;
+  double x0, y0, x1, y1;
+
+  Rect get rect => Rect.fromLTRB(math.min(x0, x1), math.min(y0, y1), math.max(x0, x1), math.max(y0, y1));
+
+  Map<String, dynamic> toJson() => {'id': id, 'x0': x0, 'y0': y0, 'x1': x1, 'y1': y1};
+}
+
+class Goal {
+  Goal(this.name, this.x, this.y, this.yaw);
+
+  String name;
+  double x, y, yaw;
+
+  Map<String, dynamic> toJson() => {'name': name, 'x': x, 'y': y, 'yaw': yaw};
+}
+
+/// 地図の格子。座標は壁にそろえた地図[m]で、画像は上がyの正の向き。
+class GridMap {
+  GridMap(this.image, this.resolution, this.originX, this.originY, this.width, this.height);
+
+  final ui.Image image;
+  final double resolution, originX, originY;
+  final int width, height;
+
+  Offset toPixel(Offset world) =>
+      Offset((world.dx - originX) / resolution, height - (world.dy - originY) / resolution);
+
+  Offset toWorld(Offset pixel) =>
+      Offset(originX + pixel.dx * resolution, originY + (height - pixel.dy) * resolution);
+}
+
+enum _Tool { none, addZone, addGoal }
+
+enum _Drag { none, view, moveZone, resizeZone, newZone, moveGoal }
+
+/// 地図・ロボットの位置・進入禁止の長方形・行き先を見て、長方形と行き先を編集する。地図のノードは開発機で動くため、
+/// サーバーのrosbridgeとやり取りする。
+class MapScreen extends StatefulWidget {
+  const MapScreen({super.key, required this.rosbridge, required this.active});
+
+  final RosbridgeService rosbridge;
+  final bool active;
+
+  @override
+  State<MapScreen> createState() => _MapScreenState();
+}
+
+class _MapScreenState extends State<MapScreen> {
+  RosbridgeService get _ros => widget.rosbridge;
+
+  GridMap? _map;
+  Offset? _robot;
+  double _robotYaw = 0;
+  double? _angle;
+  final _zones = <Zone>[];
+  final _goals = <Goal>[];
+  bool _dirty = false;
+  String? _selectedZone;
+  int? _selectedGoal;
+  _Tool _tool = _Tool.none;
+  bool _busy = false;
+
+  // 画面への写し方: 画面 = _offset + _scale * 地図の画素。
+  double _scale = 1;
+  Offset _offset = Offset.zero;
+  bool _fitted = false;
+  Size _viewSize = Size.zero;
+
+  _Drag _drag = _Drag.none;
+  int _corner = 0;
+  Offset _dragStartWorld = Offset.zero;
+  Rect _dragStartRect = Rect.zero;
+  Offset _dragStartGoal = Offset.zero;
+  double _gestureStartScale = 1;
+  Offset _gestureStartFocal = Offset.zero;
+  Offset _gestureStartOffset = Offset.zero;
+  Zone? _newZone;
+
+  @override
+  void initState() {
+    super.initState();
+    _ros.isConnected.addListener(_onConnection);
+    _subscribe();
+  }
+
+  @override
+  void didUpdateWidget(MapScreen old) {
+    super.didUpdateWidget(old);
+    if (old.active != widget.active) widget.active ? _subscribe() : _unsubscribe();
+  }
+
+  @override
+  void dispose() {
+    _ros.isConnected.removeListener(_onConnection);
+    _unsubscribe();
+    super.dispose();
+  }
+
+  void _onConnection() => setState(() {});
+
+  void _subscribe() {
+    if (!widget.active) return;
+    _ros.subscribe('$_node/map', 'nav_msgs/msg/OccupancyGrid', _onMap, throttleMs: 1000);
+    _ros.subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200);
+    _ros.subscribe('$_node/zones', 'std_msgs/msg/String', _onZones);
+    _ros.subscribe('$_node/angle', 'std_msgs/msg/Float64', (m) => setState(() => _angle = (m['data'] as num).toDouble()));
+  }
+
+  void _unsubscribe() {
+    for (final t in ['map', 'robot_pose', 'zones', 'angle']) {
+      _ros.unsubscribe('$_node/$t');
+    }
+  }
+
+  Future<void> _onMap(Map<String, dynamic> msg) async {
+    final info = msg['info'] as Map<String, dynamic>;
+    final width = info['width'] as int, height = info['height'] as int;
+    final origin = (info['origin'] as Map<String, dynamic>)['position'] as Map<String, dynamic>;
+    final data = (msg['data'] as List).cast<num>();
+    if (data.length != width * height) return;
+    final pixels = Uint8List(width * height * 4);
+    // 格子の0行目は一番下(yが小さい側)なので、画像の下の行へ置く。
+    for (var row = 0; row < height; row++) {
+      for (var col = 0; col < width; col++) {
+        final v = data[row * width + col].toInt();
+        final shade = v < 0 ? 205 : (v >= 65 ? 30 : 255);
+        final i = ((height - 1 - row) * width + col) * 4;
+        pixels[i] = pixels[i + 1] = pixels[i + 2] = shade;
+        pixels[i + 3] = 255;
+      }
+    }
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(pixels, width, height, ui.PixelFormat.rgba8888, completer.complete);
+    final image = await completer.future;
+    if (!mounted) return;
+    setState(() {
+      _map = GridMap(image, (info['resolution'] as num).toDouble(), (origin['x'] as num).toDouble(),
+          (origin['y'] as num).toDouble(), width, height);
+      if (!_fitted) _fit();
+    });
+  }
+
+  void _onPose(Map<String, dynamic> msg) {
+    final pose = msg['pose'] as Map<String, dynamic>;
+    final p = pose['position'] as Map<String, dynamic>;
+    final q = pose['orientation'] as Map<String, dynamic>;
+    setState(() {
+      _robot = Offset((p['x'] as num).toDouble(), (p['y'] as num).toDouble());
+      _robotYaw = 2 * math.atan2((q['z'] as num).toDouble(), (q['w'] as num).toDouble());
+    });
+  }
+
+  void _onZones(Map<String, dynamic> msg) {
+    // 保存していない編集は、ノードから届いた古い内容で上書きしない。
+    if (_dirty) return;
+    final data = jsonDecode(msg['data'] as String) as Map<String, dynamic>;
+    setState(() {
+      _zones
+        ..clear()
+        ..addAll((data['zones'] as List? ?? []).map((z) => Zone(z['id'].toString(), (z['x0'] as num).toDouble(),
+            (z['y0'] as num).toDouble(), (z['x1'] as num).toDouble(), (z['y1'] as num).toDouble())));
+      _goals
+        ..clear()
+        ..addAll((data['goals'] as List? ?? []).map((g) => Goal(g['name'] as String, (g['x'] as num).toDouble(),
+            (g['y'] as num).toDouble(), (g['yaw'] as num? ?? 0).toDouble())));
+    });
+  }
+
+  // --- 写し方 ---
+
+  void _fit() {
+    final map = _map;
+    if (map == null || _viewSize.isEmpty) return;
+    _scale = math.min(_viewSize.width / map.width, _viewSize.height / map.height) * 0.95;
+    _offset = Offset((_viewSize.width - map.width * _scale) / 2, (_viewSize.height - map.height * _scale) / 2);
+    _fitted = true;
+  }
+
+  Offset _toScreen(Offset world) => _offset + _map!.toPixel(world) * _scale;
+
+  Offset _toWorld(Offset screen) => _map!.toWorld((screen - _offset) / _scale);
+
+  // --- 触った物を探す ---
+
+  int? _goalAt(Offset screen) {
+    for (var i = _goals.length - 1; i >= 0; i--) {
+      if ((_toScreen(Offset(_goals[i].x, _goals[i].y)) - screen).distance < _cornerGrab) return i;
+    }
+    return null;
+  }
+
+  Zone? _zoneAt(Offset world) {
+    for (final z in _zones.reversed) {
+      if (z.rect.contains(world)) return z;
+    }
+    return null;
+  }
+
+  List<Offset> _corners(Rect r) => [r.bottomLeft, r.bottomRight, r.topRight, r.topLeft];
+
+  Zone? get _selected => _zones.where((z) => z.id == _selectedZone).firstOrNull;
+
+  // --- 指の操作 ---
+
+  void _onTapUp(TapUpDetails d) {
+    if (_map == null) return;
+    final world = _toWorld(d.localPosition);
+    if (_tool == _Tool.addGoal) {
+      _addGoal(world);
+      return;
+    }
+    setState(() {
+      _selectedGoal = _goalAt(d.localPosition);
+      _selectedZone = _selectedGoal == null ? _zoneAt(world)?.id : null;
+    });
+  }
+
+  void _onScaleStart(ScaleStartDetails d) {
+    if (_map == null) return;
+    _gestureStartScale = _scale;
+    _gestureStartFocal = d.localFocalPoint;
+    _gestureStartOffset = _offset;
+    _drag = _Drag.view;
+    if (d.pointerCount != 1) return;
+    final world = _toWorld(d.localFocalPoint);
+    _dragStartWorld = world;
+    if (_tool == _Tool.addZone) {
+      _newZone = Zone(DateTime.now().millisecondsSinceEpoch.toString(), world.dx, world.dy, world.dx, world.dy);
+      _drag = _Drag.newZone;
+      return;
+    }
+    final zone = _selected;
+    if (zone != null) {
+      final corners = _corners(zone.rect);
+      for (var i = 0; i < 4; i++) {
+        if ((_toScreen(corners[i]) - d.localFocalPoint).distance < _cornerGrab) {
+          _drag = _Drag.resizeZone;
+          _corner = i;
+          _dragStartRect = zone.rect;
+          return;
+        }
+      }
+      if (zone.rect.contains(world)) {
+        _drag = _Drag.moveZone;
+        _dragStartRect = zone.rect;
+        return;
+      }
+    }
+    final goal = _selectedGoal;
+    if (goal != null && _goalAt(d.localFocalPoint) == goal) {
+      _drag = _Drag.moveGoal;
+      _dragStartGoal = Offset(_goals[goal].x, _goals[goal].y);
+    }
+  }
+
+  void _onScaleUpdate(ScaleUpdateDetails d) {
+    if (_map == null) return;
+    if (d.pointerCount > 1 || _drag == _Drag.view) {
+      setState(() {
+        _scale = (_gestureStartScale * d.scale).clamp(0.5, 40.0);
+        // 2本の指の中点の下の地図の点を、指に付いてこさせる。
+        final pixel = (_gestureStartFocal - _gestureStartOffset) / _gestureStartScale;
+        _offset = d.localFocalPoint - pixel * _scale;
+      });
+      return;
+    }
+    final delta = _toWorld(d.localFocalPoint) - _dragStartWorld;
+    setState(() {
+      switch (_drag) {
+        case _Drag.newZone:
+          _newZone!
+            ..x1 = _dragStartWorld.dx + delta.dx
+            ..y1 = _dragStartWorld.dy + delta.dy;
+        case _Drag.moveZone:
+          final r = _dragStartRect.shift(delta);
+          _selected!
+            ..x0 = r.left
+            ..y0 = r.top
+            ..x1 = r.right
+            ..y1 = r.bottom;
+          _dirty = true;
+        case _Drag.resizeZone:
+          final corners = _corners(_dragStartRect);
+          final moved = corners[_corner] + delta;
+          final fixed = corners[(_corner + 2) % 4];
+          _selected!
+            ..x0 = fixed.dx
+            ..y0 = fixed.dy
+            ..x1 = moved.dx
+            ..y1 = moved.dy;
+          _dirty = true;
+        case _Drag.moveGoal:
+          _goals[_selectedGoal!]
+            ..x = _dragStartGoal.dx + delta.dx
+            ..y = _dragStartGoal.dy + delta.dy;
+          _dirty = true;
+        case _Drag.view:
+        case _Drag.none:
+          break;
+      }
+    });
+  }
+
+  void _onScaleEnd(ScaleEndDetails d) {
+    final zone = _newZone;
+    if (_drag == _Drag.newZone && zone != null) {
+      setState(() {
+        if (zone.rect.width >= _minZoneSize && zone.rect.height >= _minZoneSize) {
+          _zones.add(zone);
+          _selectedZone = zone.id;
+          _dirty = true;
+        }
+        _newZone = null;
+        _tool = _Tool.none;
+      });
+    }
+    _drag = _Drag.none;
+  }
+
+  // --- 編集 ---
+
+  Future<void> _addGoal(Offset world) async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('行き先の名前'),
+        content: TextField(controller: controller, autofocus: true, decoration: const InputDecoration(hintText: '例: 入口')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('やめる')),
+          FilledButton(onPressed: () => Navigator.pop(context, controller.text.trim()), child: const Text('追加')),
+        ],
+      ),
+    );
+    setState(() {
+      _tool = _Tool.none;
+      if (name == null || name.isEmpty) return;
+      _goals.add(Goal(name, world.dx, world.dy, 0));
+      _selectedGoal = _goals.length - 1;
+      _selectedZone = null;
+      _dirty = true;
+    });
+  }
+
+  void _deleteSelected() {
+    setState(() {
+      if (_selectedZone != null) _zones.removeWhere((z) => z.id == _selectedZone);
+      if (_selectedGoal != null) _goals.removeAt(_selectedGoal!);
+      _selectedZone = null;
+      _selectedGoal = null;
+      _dirty = true;
+    });
+  }
+
+  void _save() {
+    _ros.publish('$_node/zones_set', 'std_msgs/msg/String', {
+      'data': jsonEncode({
+        'zones': _zones.map((z) => z.toJson()).toList(),
+        'goals': _goals.map((g) => g.toJson()).toList(),
+      }),
+    });
+    setState(() => _dirty = false);
+    _show('保存しました');
+  }
+
+  void _setAngle(double delta) {
+    final angle = _angle;
+    if (angle == null) return;
+    _ros.publish('$_node/manual_angle_set', 'std_msgs/msg/Float64', {'data': angle + delta});
+  }
+
+  Future<void> _call(String service, String doing, {Duration timeout = const Duration(seconds: 30)}) async {
+    setState(() => _busy = true);
+    _show('$doing…');
+    final res = await _ros.callService('$_node/$service', timeout: timeout);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    final values = res?['values'] as Map<String, dynamic>?;
+    if (res == null || res['result'] != true || values == null) {
+      _show('$doingできませんでした(地図のノードが動いていないかもしれません)');
+    } else {
+      _show(values['success'] == true ? '$doing: ${values['message']}' : '$doingできませんでした: ${values['message']}');
+    }
+  }
+
+  void _show(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  // --- 画面 ---
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = _selectedZone != null || _selectedGoal != null;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('地図'),
+        actions: [
+          PopupMenuButton<String>(
+            enabled: !_busy,
+            onSelected: (v) => switch (v) {
+              'look' => _call('look_around', '見回し', timeout: const Duration(seconds: 150)),
+              'save_map' => _call('save', '地図の保存'),
+              _ => null,
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'look', child: Text('見回して地図を作る')),
+              PopupMenuItem(value: 'save_map', child: Text('地図を保存する')),
+            ],
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          ConnectionBanner(rosbridge: _ros),
+          Expanded(
+            child: LayoutBuilder(builder: (context, constraints) {
+              _viewSize = constraints.biggest;
+              if (!_fitted) _fit();
+              if (_map == null) {
+                return const Center(child: Text('地図を待っています(開発機でmake nav-mapかナビを起動する)'));
+              }
+              return ClipRect(
+                child: GestureDetector(
+                  onTapUp: _onTapUp,
+                  onScaleStart: _onScaleStart,
+                  onScaleUpdate: _onScaleUpdate,
+                  onScaleEnd: _onScaleEnd,
+                  child: CustomPaint(
+                    size: Size.infinite,
+                    painter: _MapPainter(
+                      map: _map!,
+                      scale: _scale,
+                      offset: _offset,
+                      robot: _robot,
+                      robotYaw: _robotYaw,
+                      zones: [..._zones, ?_newZone],
+                      goals: _goals,
+                      selectedZone: _drag == _Drag.newZone ? _newZone?.id : _selectedZone,
+                      selectedGoal: _selectedGoal,
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ),
+          _toolbar(selected),
+        ],
+      ),
+    );
+  }
+
+  Widget _toolbar(bool selected) {
+    final hint = switch (_tool) {
+      _Tool.addZone => '進入禁止にする所を指でなぞる',
+      _Tool.addGoal => '行き先にする所をタップ',
+      _Tool.none => selected ? '選んだ物をドラッグで動かす(長方形は角で大きさを変える)' : '2本の指で拡大・移動。タップで選ぶ',
+    };
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(hint, style: Theme.of(context).textTheme.bodySmall),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: () => setState(() => _tool = _tool == _Tool.addZone ? _Tool.none : _Tool.addZone),
+                  icon: const Icon(Icons.block),
+                  label: Text(_tool == _Tool.addZone ? 'やめる' : '進入禁止'),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: () => setState(() => _tool = _tool == _Tool.addGoal ? _Tool.none : _Tool.addGoal),
+                  icon: const Icon(Icons.flag),
+                  label: Text(_tool == _Tool.addGoal ? 'やめる' : '行き先'),
+                ),
+                if (selected)
+                  OutlinedButton.icon(onPressed: _deleteSelected, icon: const Icon(Icons.delete), label: const Text('削除')),
+                FilledButton.icon(
+                  onPressed: _dirty ? _save : null,
+                  icon: const Icon(Icons.save),
+                  label: const Text('保存'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(_angle == null ? '向き -' : '向き ${_angle!.toStringAsFixed(1)}°'),
+                IconButton(onPressed: () => _setAngle(-1), icon: const Icon(Icons.rotate_left), tooltip: '-1°'),
+                IconButton(onPressed: () => _setAngle(-0.2), icon: const Icon(Icons.chevron_left), tooltip: '-0.2°'),
+                IconButton(onPressed: () => _setAngle(0.2), icon: const Icon(Icons.chevron_right), tooltip: '+0.2°'),
+                IconButton(onPressed: () => _setAngle(1), icon: const Icon(Icons.rotate_right), tooltip: '+1°'),
+                TextButton(
+                  onPressed: _busy ? null : () => _call('reset_angle', '向きのリセット'),
+                  child: const Text('向きをリセット'),
+                ),
+                IconButton(
+                  onPressed: () => setState(_fit),
+                  icon: const Icon(Icons.fit_screen),
+                  tooltip: '全体を表示',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MapPainter extends CustomPainter {
+  _MapPainter({
+    required this.map,
+    required this.scale,
+    required this.offset,
+    required this.robot,
+    required this.robotYaw,
+    required this.zones,
+    required this.goals,
+    required this.selectedZone,
+    required this.selectedGoal,
+  });
+
+  final GridMap map;
+  final double scale;
+  final Offset offset;
+  final Offset? robot;
+  final double robotYaw;
+  final List<Zone> zones;
+  final List<Goal> goals;
+  final String? selectedZone;
+  final int? selectedGoal;
+
+  Offset _screen(Offset world) => offset + map.toPixel(world) * scale;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFFCDCDCD));
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+    canvas.scale(scale);
+    canvas.drawImage(map.image, Offset.zero, Paint()..filterQuality = FilterQuality.none);
+    canvas.restore();
+
+    for (final z in zones) {
+      final r = z.rect;
+      final rect = Rect.fromPoints(_screen(r.topLeft), _screen(r.bottomRight));
+      final isSelected = z.id == selectedZone;
+      canvas.drawRect(rect, Paint()..color = Colors.red.withValues(alpha: isSelected ? 0.35 : 0.22));
+      canvas.drawRect(
+          rect,
+          Paint()
+            ..color = Colors.red
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = isSelected ? 2.5 : 1.5);
+      if (isSelected) {
+        for (final c in [rect.topLeft, rect.topRight, rect.bottomLeft, rect.bottomRight]) {
+          canvas.drawCircle(c, 7, Paint()..color = Colors.white);
+          canvas.drawCircle(
+              c,
+              7,
+              Paint()
+                ..color = Colors.red
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 2);
+        }
+      }
+    }
+
+    for (var i = 0; i < goals.length; i++) {
+      final p = _screen(Offset(goals[i].x, goals[i].y));
+      final isSelected = i == selectedGoal;
+      canvas.drawCircle(p, isSelected ? 10 : 8, Paint()..color = isSelected ? Colors.orange : Colors.green);
+      final label = TextPainter(
+        text: TextSpan(
+            text: goals[i].name,
+            style: const TextStyle(color: Colors.black, fontSize: 13, backgroundColor: Color(0xCCFFFFFF))),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      label.paint(canvas, p + const Offset(10, -20));
+    }
+
+    final r = robot;
+    if (r != null) {
+      final p = _screen(r);
+      // 画面の上がyの正なので、向きは画面では時計回りが負になる。
+      final dir = Offset(math.cos(robotYaw), -math.sin(robotYaw));
+      final side = Offset(-dir.dy, dir.dx);
+      final path = Path()
+        ..moveTo(p.dx + dir.dx * 16, p.dy + dir.dy * 16)
+        ..lineTo(p.dx - dir.dx * 9 + side.dx * 9, p.dy - dir.dy * 9 + side.dy * 9)
+        ..lineTo(p.dx - dir.dx * 9 - side.dx * 9, p.dy - dir.dy * 9 - side.dy * 9)
+        ..close();
+      canvas.drawPath(path, Paint()..color = Colors.blue);
+      canvas.drawPath(
+          path,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MapPainter old) => true;
+}
