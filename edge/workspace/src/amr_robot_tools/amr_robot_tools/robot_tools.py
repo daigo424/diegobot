@@ -16,6 +16,8 @@ from rclpy.action import ActionClient
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import JointState
 
 QUERIES_DESCRIPTION = (
     'English short noun phrases for the object, including paraphrases because the detector recognizes '
@@ -62,7 +64,7 @@ class ActionResult(BaseModel):
 
 
 class State(BaseModel):
-    holding: bool = Field(..., description='Whether the robot thinks it is holding an object.')
+    holding: bool = Field(..., description='Whether the gripper is holding an object, judged from how far it is closed.')
     held_object: ObjectInfo | None = None
     last_action: str
     last_status: str
@@ -122,10 +124,25 @@ class RobotToolsNode(Node):
             'place': ActionClient(self, PlaceObject, '/manipulator/place', callback_group=group),
             'back_up': ActionClient(self, BackUp, '/behavior_server/back_up', callback_group=group),
         }
+        # 持っているかは、覚えている結果ではなく今のグリッパーの開き具合で見る(起動し直すと覚えた結果は消えるため)。
+        # 閉じきっていれば空振り、開いていれば何も持っていない(置く動作と同じ判定)。
+        self.holding_range = self.declare_parameter('holding_gripper_range', [-0.10, 0.5]).value
+        self.gripper = None
+        self.create_subscription(JointState, '/joint_states', self.on_joint_states, qos_profile_sensor_data,
+                                 callback_group=group)
         self.lock = threading.Lock()
         self.held = None
         self.holding = False
         self.last_action, self.last_status = 'none', 'none'
+
+    def on_joint_states(self, msg):
+        if 'gripper' in msg.name:
+            self.gripper = msg.position[msg.name.index('gripper')]
+
+    def gripper_holding(self):
+        if self.gripper is None:
+            return self.holding
+        return self.holding_range[0] < self.gripper < self.holding_range[1]
 
     def run(self, name, action_type, goal):
         # 車体とアームは1つなので、HTTPの呼び出しが重なっても動作は1つずつにする。
@@ -232,7 +249,8 @@ def create_app(node, api_key):
     @app.get('/state', response_model=State, operation_id='get_state', dependencies=[Depends(authorize)],
              summary='Get what the robot is holding and the result of the last action.')
     def state():
-        return State(holding=node.holding, held_object=node.held, last_action=node.last_action,
+        holding = node.gripper_holding()
+        return State(holding=holding, held_object=node.held if holding else None, last_action=node.last_action,
                      last_status=node.last_status)
 
     return app

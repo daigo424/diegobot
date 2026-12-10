@@ -68,7 +68,10 @@ class VlaPickServer(PolicyRunner):
         if self.holding() and height is not None and height > self.lift_height:
             return PickObject.Result.SUCCESS, f'picked up with the learned policy ({self.task})'
         # つかめなかった物を次のつかむ動作や近づく動作で見つけられるよう、腕を始める姿勢へ戻しておく。
+        # 始める姿勢のグリッパーは半ば閉じていて持っているように見えるため、開いておく。
         self.move_home()
+        self.open_gripper()
+        self.wait_idle(self.move_timeout)
         return PickObject.Result.GRASP_FAILED, 'the learned policy did not lift the object'
 
 
