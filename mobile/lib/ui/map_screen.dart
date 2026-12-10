@@ -484,53 +484,49 @@ class _MapScreenState extends State<MapScreen> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(hint, style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 4),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              alignment: WrapAlignment.center,
-              children: [
-                FilledButton.tonalIcon(
-                  onPressed: () => setState(() => _tool = _tool == _Tool.addZone ? _Tool.none : _Tool.addZone),
-                  icon: const Icon(Icons.block),
-                  label: Text(_tool == _Tool.addZone ? 'やめる' : '進入禁止'),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: () => setState(() => _tool = _tool == _Tool.addGoal ? _Tool.none : _Tool.addGoal),
-                  icon: const Icon(Icons.flag),
-                  label: Text(_tool == _Tool.addGoal ? 'やめる' : '行き先'),
-                ),
-                if (selected)
-                  OutlinedButton.icon(onPressed: _deleteSelected, icon: const Icon(Icons.delete), label: const Text('削除')),
-                FilledButton.icon(
-                  onPressed: _dirty ? _save : null,
-                  icon: const Icon(Icons.save),
-                  label: const Text('保存'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
+            // 狭い画面では名前を省いてアイコンだけにし、4つを必ず1行に収める。
+            LayoutBuilder(builder: (context, constraints) {
+              final labels = constraints.maxWidth >= 360;
+              return Row(
+                children: [
+                  _action(Icons.block, _tool == _Tool.addZone ? 'やめる' : '進入禁止', labels,
+                      () => setState(() => _tool = _tool == _Tool.addZone ? _Tool.none : _Tool.addZone)),
+                  _action(Icons.flag, _tool == _Tool.addGoal ? 'やめる' : '行き先', labels,
+                      () => setState(() => _tool = _tool == _Tool.addGoal ? _Tool.none : _Tool.addGoal)),
+                  _action(Icons.delete, '削除', labels, selected ? _deleteSelected : null),
+                  _action(Icons.save, '保存', labels, _dirty ? _save : null, primary: true),
+                ],
+              );
+            }),
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Text(_angle == null ? '向き -' : '向き ${_angle!.toStringAsFixed(1)}°'),
-                IconButton(onPressed: () => _setAngle(-1), icon: const Icon(Icons.rotate_left), tooltip: '-1°'),
-                IconButton(onPressed: () => _setAngle(-0.2), icon: const Icon(Icons.chevron_left), tooltip: '-0.2°'),
-                IconButton(onPressed: () => _setAngle(0.2), icon: const Icon(Icons.chevron_right), tooltip: '+0.2°'),
-                IconButton(onPressed: () => _setAngle(1), icon: const Icon(Icons.rotate_right), tooltip: '+1°'),
-                TextButton(
+                const SizedBox(width: 4),
+                _rotate(Icons.rotate_left, -1, '-1°'),
+                _rotate(Icons.chevron_left, -0.2, '-0.2°'),
+                _rotate(Icons.chevron_right, 0.2, '+0.2°'),
+                _rotate(Icons.rotate_right, 1, '+1°'),
+              ],
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                TextButton.icon(
                   onPressed: _busy ? null : () => _call('reset_angle', '向きのリセット'),
-                  child: const Text('向きをリセット'),
+                  icon: const Icon(Icons.restart_alt),
+                  label: const Text('向きをリセット'),
                 ),
-                IconButton(
+                TextButton.icon(
                   onPressed: () => setState(_fit),
                   icon: const Icon(Icons.fit_screen),
-                  tooltip: '全体を表示',
+                  label: const Text('全体を表示'),
                 ),
               ],
             ),
@@ -539,6 +535,36 @@ class _MapScreenState extends State<MapScreen> {
       ),
     );
   }
+
+  Widget _action(IconData icon, String label, bool showLabel, VoidCallback? onPressed, {bool primary = false}) {
+    final style = ButtonStyle(
+      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6)),
+      visualDensity: VisualDensity.compact,
+    );
+    final child = showLabel
+        ? Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 18),
+            const SizedBox(width: 4),
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.fade, softWrap: false)),
+          ])
+        : Icon(icon, size: 20);
+    final button = primary
+        ? FilledButton(onPressed: onPressed, style: style, child: child)
+        : FilledButton.tonal(onPressed: onPressed, style: style, child: child);
+    return Expanded(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        child: Tooltip(message: label, child: button),
+      ),
+    );
+  }
+
+  Widget _rotate(IconData icon, double delta, String tooltip) => IconButton(
+        onPressed: () => _setAngle(delta),
+        icon: Icon(icon),
+        tooltip: tooltip,
+        visualDensity: VisualDensity.compact,
+      );
 }
 
 class _MapPainter extends CustomPainter {
