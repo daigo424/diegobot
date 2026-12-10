@@ -486,8 +486,7 @@ class BehaviorServer(Node):
             else:
                 raise Failed(ApproachObject.Result.NO_MATCH,
                              f'none of {self.max_candidates} candidate(s) is "{name}"')
-            # 縦に長い物はmanipulatorが横からつかむ。アームの正面の決まった距離にしか届かないため、止まる位置を
-            # 指定されていてもそこへ止まる。
+            # 縦に長い物はmanipulatorが横からつかむ。浅い傾きで差し込めるアームの正面の位置へ、止まる位置を指定されていても止まる。
             lateral = req.lateral if req.standoff > 0.0 else 0.0
             shape = self.measure_shape(req.queries, color, target)
             if shape is not None and self.is_tall(shape):
