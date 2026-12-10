@@ -160,6 +160,17 @@ class RosbridgeService {
     _channel?.sink.add(message);
   }
 
+  /// 結果は待たない(グリッパーのように、送ったらそのまま動き終わる指令に使う)。
+  void sendActionGoal(String action, String actionType, Map<String, dynamic> goal) {
+    if (!isConnected.value) return;
+    _channel?.sink.add(jsonEncode({
+      'op': 'send_action_goal',
+      'action': action,
+      'action_type': actionType,
+      'args': goal,
+    }));
+  }
+
   Future<void> stop() async {
     _stopped = true;
     _reconnectTimer?.cancel();
