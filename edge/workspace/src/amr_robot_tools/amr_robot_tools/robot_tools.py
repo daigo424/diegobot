@@ -115,12 +115,16 @@ class RobotToolsNode(Node):
         # 近づく動作もその範囲の真ん中に物が来る所(vla_target、base_linkから前・左[m])で止める。
         self.pick_method = self.declare_parameter('pick_method', 'moveit').value
         self.vla_target = self.declare_parameter('vla_target', [0.17, 0.10]).value
+        # ポリシーが学んだのは寝かせた積み木だけなので、縦に長い物(manipulatorのside_ratioと同じ判定)と名前で指定した物は
+        # 'vla'でもMoveItでつかむ(近づく動作も、縦に長い物は横からつかむ位置に止まる)。
+        self.side_ratio = self.declare_parameter('side_ratio', 1.2).value
         group = ReentrantCallbackGroup()
         self.action_clients = {
             'search': ActionClient(self, SearchObject, '/behavior_server/search', callback_group=group),
             'approach': ActionClient(self, ApproachObject, '/behavior_server/approach', callback_group=group),
             'pick': ActionClient(self, PickObject, '/vla/pick' if self.pick_method == 'vla' else '/manipulator/pick',
                                  callback_group=group),
+            'pick_moveit': ActionClient(self, PickObject, '/manipulator/pick', callback_group=group),
             'place': ActionClient(self, PlaceObject, '/manipulator/place', callback_group=group),
             'back_up': ActionClient(self, BackUp, '/behavior_server/back_up', callback_group=group),
         }
@@ -144,6 +148,14 @@ class RobotToolsNode(Node):
             return self.holding
         return self.holding_range[0] < self.gripper < self.holding_range[1]
 
+    def pick_action(self, target, target_name):
+        """つかむ動作に使うアクションの名前。"""
+        if self.pick_method != 'vla':
+            return 'pick'
+        e = target.obb_extents if target is not None else None
+        tall = target is not None and target.obb_valid and e.z > self.side_ratio * e.x
+        return 'pick_moveit' if tall or target_name else 'pick'
+
     def run(self, name, action_type, goal):
         # 車体とアームは1つなので、HTTPの呼び出しが重なっても動作は1つずつにする。
         if not self.lock.acquire(blocking=False):
@@ -154,7 +166,7 @@ class RobotToolsNode(Node):
                 status, message = 'NO_RESPONSE', f'{name} did not answer (is the server running?)'
             else:
                 status, message = code_name(action_type.Result, result.error_code), result.message
-            self.last_action, self.last_status = name, status
+            self.last_action, self.last_status = 'pick' if name.startswith('pick') else name, status
             return status, message, result
         finally:
             self.lock.release()
@@ -223,7 +235,7 @@ def create_app(node, api_key):
         target = node.target.take()
         goal = PickObject.Goal(queries=req.queries, color=req.color, target_name=req.target_name,
                                target_object=target or DetectedObject())
-        status, message, result = node.run('pick', PickObject, goal)
+        status, message, result = node.run(node.pick_action(target, req.target_name), PickObject, goal)
         if status == 'SUCCESS':
             node.holding, node.held = True, object_info(result.object, not req.target_name)
         elif target is not None and status in ('OUT_OF_REACH', 'NOT_FOUND'):
