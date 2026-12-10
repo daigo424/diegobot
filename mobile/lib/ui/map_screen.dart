@@ -424,11 +424,13 @@ class _MapScreenState extends State<MapScreen> {
             onSelected: (v) => switch (v) {
               'look' => _call('look_around', '見回し', timeout: const Duration(seconds: 150)),
               'save_map' => _call('save', '地図の保存'),
+              'localize' => _call('localize', '位置の探し直し'),
               _ => null,
             },
             itemBuilder: (context) => const [
               PopupMenuItem(value: 'look', child: Text('見回して地図を作る')),
               PopupMenuItem(value: 'save_map', child: Text('地図を保存する')),
+              PopupMenuItem(value: 'localize', child: Text('位置を探し直す')),
             ],
           ),
         ],

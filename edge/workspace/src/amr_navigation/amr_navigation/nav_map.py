@@ -15,10 +15,11 @@ import rclpy
 from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist, Vector3
 from nav2_msgs.msg import CostmapFilterInfo
 from nav_msgs.msg import OccupancyGrid, Odometry
+from sensor_msgs.msg import LaserScan
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
@@ -58,6 +59,26 @@ def wall_angle(grid, resolution, origin, step=math.radians(0.5)):
     best = max(coarse, key=score)
     fine = np.arange(best - step, best + step, math.radians(0.1))
     return float(max(fine, key=score))
+
+
+def match_scan(grid, resolution, origin, points, candidates, yaws, sigma=0.05):
+    """車体から見たスキャンの点(N×2)を、候補の位置(M×2)・向きに置いたとき、地図の壁と一番重なる(x, y, yaw, 点の割合)。
+    重なりは、点から一番近い壁までの距離をガウスにした平均。"""
+    dist = cv2.distanceTransform((grid < 65).astype(np.uint8), cv2.DIST_L2, 5) * resolution
+    h, w = grid.shape
+    best = (-1.0, 0.0, 0.0, 0.0)
+    for yaw in yaws:
+        p = points @ rot(yaw).T
+        world = candidates[:, None, :] + p[None, :, :]
+        cols = np.floor((world[..., 0] - origin[0]) / resolution).astype(int)
+        rows = np.floor((world[..., 1] - origin[1]) / resolution).astype(int)
+        inside = (cols >= 0) & (cols < w) & (rows >= 0) & (rows < h)
+        d = np.where(inside, dist[rows.clip(0, h - 1), cols.clip(0, w - 1)], 1.0)
+        score = np.exp(-(d ** 2) / (2 * sigma ** 2)).mean(axis=1)
+        i = int(score.argmax())
+        if score[i] > best[0]:
+            best = (float(score[i]), float(candidates[i, 0]), float(candidates[i, 1]), float(yaw))
+    return best[1], best[2], best[3], best[0]
 
 
 def rotate_grid(grid, resolution, origin, theta):
@@ -123,7 +144,11 @@ class NavMap(Node):
             self.info_pub = self.create_publisher(CostmapFilterInfo, '/costmap_filter_info', LATCHED)
             self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
             self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self.on_amcl_pose, 10)
+            self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+            self.create_service(Trigger, '~/localize', self.on_localize, callback_group=group)
+            self.scan = None
             self.localized = False
+            self.sent_initial = False
             self.load()
             self.create_timer(1.0, self.send_initial_pose)
             self.create_timer(2.0, self.save_pose)
@@ -349,10 +374,72 @@ class NavMap(Node):
     def on_amcl_pose(self, _):
         self.localized = True
 
+    def on_scan(self, msg):
+        self.scan = msg
+
+    def scan_points(self):
+        """今のスキャンの点を、base_frameから見た(x, y)で最大180点。"""
+        s = self.scan
+        if s is None:
+            return None
+        try:
+            t = self.tf_buffer.lookup_transform(self.base_frame, s.header.frame_id, Time()).transform
+        except TransformException:
+            return None
+        r = np.array(s.ranges)
+        a = s.angle_min + np.arange(len(r)) * s.angle_increment
+        ok = np.isfinite(r) & (r > s.range_min) & (r < s.range_max)
+        pts = np.stack([r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])], axis=1)
+        pts = pts @ rot(yaw_of(t.rotation)).T + [t.translation.x, t.translation.y]
+        return pts[np.linspace(0, len(pts) - 1, min(len(pts), 180)).astype(int)] if len(pts) else None
+
+    def localize(self):
+        """地図の空いている所と向きを全部試してスキャンが壁に一番重なる所を探し、近くを細かく詰める。
+        起動した時の位置が分からない・ずれている(手で動かした等)ときのため。"""
+        points = self.scan_points()
+        if points is None or self.aligned is None:
+            return None
+        grid, resolution, origin = self.aligned
+        rows, cols = np.nonzero(grid == 0)
+        keep = (rows % 2 == 0) & (cols % 2 == 0)
+        candidates = np.stack([origin[0] + (cols[keep] + 0.5) * resolution,
+                               origin[1] + (rows[keep] + 0.5) * resolution], axis=1)
+        x, y, yaw, _ = match_scan(grid, resolution, origin, points, candidates, np.radians(np.arange(0, 360, 2)))
+        dx, dy = np.meshgrid(np.arange(-0.1, 0.101, 0.02), np.arange(-0.1, 0.101, 0.02))
+        near = np.stack([x + dx.ravel(), y + dy.ravel()], axis=1)
+        return match_scan(grid, resolution, origin, points, near, yaw + np.radians(np.arange(-3, 3.01, 0.5)))
+
+    def on_localize(self, _, response):
+        found = self.localize()
+        if found is None:
+            response.success, response.message = False, 'no scan or no map'
+            return response
+        x, y, yaw, score = found
+        self.last_pose = (x, y, yaw)
+        self.publish_initial(x, y, yaw)
+        response.success = True
+        response.message = f'at ({x:.2f}, {y:.2f}) facing {math.degrees(yaw):.0f} deg, match {score:.2f}'
+        self.get_logger().info(f'localized {response.message}')
+        return response
+
     def send_initial_pose(self):
-        if self.localized or self.last_pose is None:
+        if self.localized:
             return
-        x, y, yaw = self.last_pose
+        # AMCLは初期位置を受けるとmap→odomを出し始める(/amcl_poseは動くまで出さない)。
+        if self.sent_initial and self.tf_buffer.can_transform(self.map_frame, self.base_frame, Time()):
+            self.localized = True
+            return
+        if not self.sent_initial:
+            found = self.localize()
+            if found is None:
+                return
+            self.last_pose = found[:3]
+            self.get_logger().info(f'localized at ({found[0]:.2f}, {found[1]:.2f}) facing '
+                                   f'{math.degrees(found[2]):.0f} deg, match {found[3]:.2f}')
+        self.sent_initial = True
+        self.publish_initial(*self.last_pose)
+
+    def publish_initial(self, x, y, yaw):
         msg = PoseWithCovarianceStamped()
         msg.header.frame_id = self.map_frame
         msg.header.stamp = self.get_clock().now().to_msg()

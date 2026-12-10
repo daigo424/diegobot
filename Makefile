@@ -473,6 +473,11 @@ MAP_NAME ?= home
 nav-map:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation mapping.launch.py map_name:=$(MAP_NAME)"
 
+# 保存した地図(make nav-mapで作ったMAP_NAME)の上で、AMCLで位置を推定し、Nav2で行き先へ行く。
+# スマホの地図のタブで進入禁止の長方形と行き先を編集できる。make nav-mapとは同時に動かさない(どちらもmap→odomを出す)。
+nav-run:
+	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation navigation.launch.py map_name:=$(MAP_NAME)"
+
 # Difyからロボットを動かすのに要る3つ(perception・behaviors・robot-tools)を1つの端末でまとめて起動する。
 # PICK=vlaなら、つかむ動作を学習したポリシー(make vla-pick)で行う。
 PICK ?= moveit
