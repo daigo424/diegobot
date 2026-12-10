@@ -109,11 +109,16 @@ class RobotToolsNode(Node):
         super().__init__('robot_tools')
         self.timeout = self.declare_parameter('action_timeout', 300.0).value
         self.target = TargetMemory(self.declare_parameter('target_lifetime', 120.0).value)
+        # 'vla'なら学習したポリシー(vla_pick)でつかむ。ポリシーは記録した範囲の置き場所しか知らないため、
+        # 近づく動作もその範囲の真ん中に物が来る所(vla_target、base_linkから前・左[m])で止める。
+        self.pick_method = self.declare_parameter('pick_method', 'moveit').value
+        self.vla_target = self.declare_parameter('vla_target', [0.17, 0.10]).value
         group = ReentrantCallbackGroup()
         self.action_clients = {
             'search': ActionClient(self, SearchObject, '/behavior_server/search', callback_group=group),
             'approach': ActionClient(self, ApproachObject, '/behavior_server/approach', callback_group=group),
-            'pick': ActionClient(self, PickObject, '/manipulator/pick', callback_group=group),
+            'pick': ActionClient(self, PickObject, '/vla/pick' if self.pick_method == 'vla' else '/manipulator/pick',
+                                 callback_group=group),
             'place': ActionClient(self, PlaceObject, '/manipulator/place', callback_group=group),
             'back_up': ActionClient(self, BackUp, '/behavior_server/back_up', callback_group=group),
         }
@@ -184,6 +189,8 @@ def create_app(node, api_key):
     def approach(req: Target):
         node.target.drop()
         goal = ApproachObject.Goal(queries=req.queries, color=req.color, standoff=0.0, target_name=req.target_name)
+        if node.pick_method == 'vla' and not req.target_name:
+            goal.standoff, goal.lateral = (float(v) for v in node.vla_target)
         status, message, result = node.run('approach', ApproachObject, goal)
         if status == 'SUCCESS' and result.object_odom.position.header.frame_id:
             node.target.keep(result.object_odom)
@@ -193,7 +200,8 @@ def create_app(node, api_key):
               summary='Pick up an object that is within reach in front of the robot. If it returns OUT_OF_REACH or '
                       'NOT_FOUND although the object should be right in front (e.g. right after approach), it may be '
                       'too close to the robot: call back_up once, then pick again with the same arguments. If that '
-                      'still fails, call approach and then pick.')
+                      'still fails, call approach and then pick. If it returns GRASP_FAILED, the object may have been pushed: '
+                      'call approach and then pick once more.')
     def pick(req: Target):
         target = node.target.take()
         goal = PickObject.Goal(queries=req.queries, color=req.color, target_name=req.target_name,

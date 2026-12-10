@@ -9,6 +9,7 @@ targets=(
   "behaviors|diegobot_container|amr_behaviors|amr_manipulation|move_group"
   "robot-tools|diegobot_container|amr_robot_tools"
 )
+[ "${PICK:-moveit}" = vla ] && targets+=("vla-pick|diegobot_container|amr_teleop/vla_pick|lib/amr_teleop/vla_pick")
 
 # diegobot_containerはpid: hostのため、コンテナ内のpgrepだとホストの同じ文字列を含むプロセス
 # (docker compose execの手元側など)まで拾う。そのコンテナに属するプロセスだけをdocker topで選ぶ。
@@ -65,7 +66,7 @@ trap stop_all INT TERM
 for t in "${targets[@]}"; do
   name=${t%%|*}
   # TTYを3つが取り合うとCtrl+Cが1つにしか届かないため、TTY無しで動かす。
-  make --no-print-directory "$name" "EXEC=$EXEC_NO_TTY -e PYTHONUNBUFFERED=1" \
+  make --no-print-directory "$name" "EXEC=$EXEC_NO_TTY -e PYTHONUNBUFFERED=1" "PICK=${PICK:-moveit}" \
     > >(sed -u "s/^/[$name] /") 2>&1 &
 done
 

@@ -467,15 +467,26 @@ vla-sim-eval:
 behaviors:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_behaviors behaviors.launch.py $(if $(RVIZ),use_rviz:=true)"
 
+# Difyからロボットを動かすのに要る3つ(perception・behaviors・robot-tools)を1つの端末でまとめて起動する。
+# PICK=vlaなら、つかむ動作を学習したポリシー(make vla-pick)で行う。
+PICK ?= moveit
+robot-agent:
+	@EXEC_NO_TTY='$(EXEC) -T' PICK=$(PICK) bash scripts/robot-agent.sh
+
 # Dify(LLM)から探す・近づく・つかむ・置くを呼ぶHTTP API(/openapi.jsonがスキーマ)。make perceptionとmake behaviorsも起動しておく。
 # edge/.envはコンテナを作るときにしか読まれないため、起動のたびにその時点の値を渡す。
-# Difyからロボットを動かすのに要る3つ(perception・behaviors・robot-tools)を1つの端末でまとめて起動する。
-robot-agent:
-	@EXEC_NO_TTY='$(EXEC) -T' bash scripts/robot-agent.sh
-
 robot-tools:
 	@. ./$(EDGE_ENV) && $(EXEC) -e ROBOT_TOOLS_PUBLIC_URL="$$ROBOT_TOOLS_PUBLIC_URL" -e ROBOT_TOOLS_API_KEY="$$ROBOT_TOOLS_API_KEY" \
-	  $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_robot_tools robot_tools"
+	  $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_robot_tools robot_tools --ros-args -p pick_method:=$(PICK)"
+
+# 学習したポリシーでつかむアクション(/vla/pick)を出す。make robot-agent PICK=vlaがDifyのpickからこれを呼ぶ。
+VLA_PICK_POLICY ?= data/vla/train/smolvla_pick_block_auto_black_100/checkpoints/last/pretrained_model
+vla-pick:
+	@$(VLA_PYTHON) server/vla/policy_server.py $(VLA_PICK_POLICY) $(POLICY_ARGS) & server=$$!; \
+	trap "kill $$server 2>/dev/null" EXIT INT TERM; \
+	$(VLA_PYTHON) -c "import socket,sys,time; end=time.time()+120; ok=lambda: socket.socket().connect_ex(('127.0.0.1',5555))==0; \
+	[time.sleep(1) for _ in iter(lambda: ok() or time.time()>end, True)]; sys.exit(0 if ok() else 'policy server did not start')" && \
+	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_teleop vla_pick"
 
 # 実機のロボットモデル・TF・センサーを開発機のRVizで見る。
 view-robot:

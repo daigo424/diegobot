@@ -30,6 +30,7 @@ setup(
             'auto_collect = amr_teleop.auto_collect:main',
             'auto_eval = amr_teleop.auto_eval:main',
             'auto_rollout = amr_teleop.auto_rollout:main',
+            'vla_pick = amr_teleop.vla_pick:main',
         ],
     },
 )
