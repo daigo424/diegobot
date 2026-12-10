@@ -1,0 +1,370 @@
+"""地図・進入禁止の長方形・行き先をまとめて扱い、スマホのアプリとNav2へ渡すノード。
+
+mode=mappingではslam_toolboxの/mapを壁の向きにそろえて~/mapへ出し、見回し・保存を受け付ける。
+mode=navigationでは保存した地図をそろえた向きで/mapへ出し、禁止マスクとAMCLの初期位置を出す。
+"""
+import json
+import math
+import os
+import threading
+import time
+
+import cv2
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist, Vector3
+from nav2_msgs.msg import CostmapFilterInfo
+from nav_msgs.msg import OccupancyGrid, Odometry
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.time import Time
+from std_msgs.msg import Float64, String
+from std_srvs.srv import Trigger
+from tf2_ros import Buffer, TransformException, TransformListener
+
+LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+UNKNOWN = -1
+
+
+def yaw_of(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def rot(theta):
+    c, s = math.cos(theta), math.sin(theta)
+    return np.array([[c, -s], [s, c]])
+
+
+def wall_angle(grid, resolution, origin, step=math.radians(0.5)):
+    """占有セルの並ぶ向きが縦横にそろう回転角[rad](-45〜45°)。占有セルを回して縦・横に投影し、
+    壁が1つの列・行に集まるほど投影が尖ることを使う。壁が少なければ0。"""
+    ys, xs = np.nonzero(grid >= 65)
+    if len(xs) < 30:
+        return 0.0
+    pts = np.stack([origin[0] + (xs + 0.5) * resolution, origin[1] + (ys + 0.5) * resolution], axis=1)
+    pts = pts[np.random.default_rng(0).permutation(len(pts))[:20000]]
+
+    def score(theta):
+        p = pts @ rot(-theta).T
+        total = 0.0
+        for axis in (0, 1):
+            counts = np.bincount(np.floor((p[:, axis] - p[:, axis].min()) / 0.05).astype(int))
+            total += float((counts.astype(float) ** 2).sum())
+        return total
+
+    coarse = np.arange(-math.pi / 4, math.pi / 4, step)
+    best = max(coarse, key=score)
+    fine = np.arange(best - step, best + step, math.radians(0.1))
+    return float(max(fine, key=score))
+
+
+def rotate_grid(grid, resolution, origin, theta):
+    """世界座標で-thetaだけ回した地図の(格子, 原点)。thetaだけ傾いた壁が縦横にそろう。"""
+    h, w = grid.shape
+    corners = np.array([[0, 0], [w, 0], [0, h], [w, h]], dtype=float) * resolution + origin
+    turned = corners @ rot(-theta).T
+    lo, hi = turned.min(axis=0), turned.max(axis=0)
+    size = np.ceil((hi - lo) / resolution).astype(int)
+    # 回した地図の画素(中心が整数)から元の地図の画素への写像。
+    m = rot(theta)
+    t = (m @ (lo + 0.5 * resolution) - origin) / resolution - 0.5
+    affine = np.hstack([m, t[:, None]])
+    src = grid.astype(np.int16) + 1
+    out = cv2.warpAffine(src, affine, (int(size[0]), int(size[1])), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return (out - 1).astype(np.int8), lo
+
+
+class NavMap(Node):
+    def __init__(self):
+        super().__init__('nav_map')
+        p = lambda name, default: self.declare_parameter(name, default).value  # noqa: E731
+        self.mode = p('mode', 'navigation')
+        self.dir = os.path.join(p('maps_dir', '/data/nav/maps'), p('map_name', 'home'))
+        self.map_frame = p('map_frame', 'map')
+        self.base_frame = p('base_frame', 'base_footprint')
+        self.turn_speed = p('turn_speed', 0.4)
+        self.pose_period = p('pose_period', 0.2)
+        self.raw = None
+        self.auto_angle = 0.0
+        self.manual_angle = 0.0
+        self.aligned = None
+        self.zones = {'zones': [], 'goals': []}
+        self.last_pose = None
+        self.yaw = None
+        self.turning = False
+        self.lock = threading.Lock()
+        group = ReentrantCallbackGroup()
+
+        self.tf_buffer = Buffer()
+        TransformListener(self.tf_buffer, self)
+        self.map_pub = self.create_publisher(OccupancyGrid, '~/map', LATCHED)
+        self.zones_pub = self.create_publisher(String, '~/zones', LATCHED)
+        self.pose_pub = self.create_publisher(PoseStamped, '~/robot_pose', 10)
+        self.angle_pub = self.create_publisher(Float64, '~/angle', LATCHED)
+        self.cmd_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+        self.create_subscription(String, '~/zones_set', self.on_zones_set, 10)
+        self.create_subscription(Float64, '~/manual_angle_set', self.on_manual_angle, 10)
+        self.create_subscription(Odometry, '/odometry/filtered', self.on_odom, 10, callback_group=group)
+        self.create_service(Trigger, '~/reset_angle', self.on_reset_angle)
+        self.create_timer(self.pose_period, self.publish_pose)
+
+        if self.mode == 'mapping':
+            self.create_subscription(OccupancyGrid, '/map', self.on_slam_map, LATCHED)
+            self.create_service(Trigger, '~/look_around', self.on_look_around, callback_group=group)
+            self.create_service(Trigger, '~/save', self.on_save)
+        else:
+            self.nav_map_pub = self.create_publisher(OccupancyGrid, '/map', LATCHED)
+            self.mask_pub = self.create_publisher(OccupancyGrid, '/keepout_filter_mask', LATCHED)
+            self.info_pub = self.create_publisher(CostmapFilterInfo, '/costmap_filter_info', LATCHED)
+            self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
+            self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self.on_amcl_pose, 10)
+            self.localized = False
+            self.load()
+            self.create_timer(1.0, self.send_initial_pose)
+            self.create_timer(2.0, self.save_pose)
+
+    # --- 地図 ---
+
+    def on_slam_map(self, msg):
+        grid = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+        o = msg.info.origin.position
+        with self.lock:
+            self.raw = (grid, msg.info.resolution, np.array([o.x, o.y]))
+            self.auto_angle = wall_angle(*self.raw)
+            self.publish_aligned()
+
+    def angle(self):
+        return self.auto_angle + self.manual_angle
+
+    def publish_aligned(self):
+        grid, resolution, origin = self.raw
+        out, lo = rotate_grid(grid, resolution, origin, self.angle())
+        self.aligned = (out, resolution, lo)
+        msg = self.grid_msg(out, resolution, lo)
+        self.map_pub.publish(msg)
+        if self.mode != 'mapping':
+            self.nav_map_pub.publish(msg)
+            self.publish_mask()
+        self.angle_pub.publish(Float64(data=math.degrees(self.angle())))
+
+    def grid_msg(self, grid, resolution, origin):
+        msg = OccupancyGrid()
+        msg.header.frame_id = self.map_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.info.resolution = float(resolution)
+        msg.info.height, msg.info.width = grid.shape
+        msg.info.origin.position.x, msg.info.origin.position.y = float(origin[0]), float(origin[1])
+        msg.info.origin.orientation.w = 1.0
+        msg.data = grid.flatten().tolist()
+        return msg
+
+    def on_manual_angle(self, msg):
+        with self.lock:
+            if self.raw is None:
+                return
+            self.manual_angle = math.radians(msg.data) - self.auto_angle
+            self.publish_aligned()
+            self.write_meta()
+
+    def on_reset_angle(self, _, response):
+        with self.lock:
+            if self.raw is None:
+                response.success, response.message = False, 'no map yet'
+                return response
+            self.manual_angle = 0.0
+            self.publish_aligned()
+            self.write_meta()
+        response.success, response.message = True, f'angle reset to {math.degrees(self.auto_angle):.1f} deg'
+        return response
+
+    # --- ロボットの位置 ---
+
+    def robot_pose(self):
+        """そろえた地図でのロボットの(x, y, yaw)。地図作りの間はslam_toolboxの地図からangleだけ回す。"""
+        try:
+            t = self.tf_buffer.lookup_transform(self.map_frame, self.base_frame, Time()).transform
+        except TransformException:
+            return None
+        xy, yaw = np.array([t.translation.x, t.translation.y]), yaw_of(t.rotation)
+        if self.mode == 'mapping':
+            xy, yaw = rot(-self.angle()) @ xy, yaw - self.angle()
+        return float(xy[0]), float(xy[1]), yaw
+
+    def publish_pose(self):
+        pose = self.robot_pose()
+        if pose is None:
+            return
+        self.last_pose = pose
+        msg = PoseStamped()
+        msg.header.frame_id = self.map_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.position.x, msg.pose.position.y = pose[0], pose[1]
+        msg.pose.orientation.z, msg.pose.orientation.w = math.sin(pose[2] / 2), math.cos(pose[2] / 2)
+        self.pose_pub.publish(msg)
+
+    # --- 見回し ---
+
+    def on_odom(self, msg):
+        self.yaw = yaw_of(msg.pose.pose.orientation)
+
+    def turn(self, angle):
+        """odomの向きでangleだけその場で回る。"""
+        done, last = 0.0, self.yaw
+        deadline = time.time() + abs(angle) / self.turn_speed * 2.5 + 5.0
+        while abs(done) < abs(angle) and time.time() < deadline and rclpy.ok():
+            time.sleep(0.05)
+            now = self.yaw
+            done += math.atan2(math.sin(now - last), math.cos(now - last))
+            last = now
+            remaining = abs(angle) - abs(done)
+            speed = min(self.turn_speed, max(0.15, 1.5 * remaining))
+            self.cmd_pub.publish(Twist(angular=Vector3(z=math.copysign(speed, angle))))
+        self.cmd_pub.publish(Twist())
+        return abs(done) >= abs(angle) - 0.05
+
+    def on_look_around(self, _, response):
+        if self.yaw is None or self.turning:
+            response.success = False
+            response.message = 'no odometry' if self.yaw is None else 'already turning'
+            return response
+        self.turning = True
+        try:
+            # 回った分を戻し、電源やケーブルを巻き込まないようにする。
+            ok = self.turn(2 * math.pi) and self.turn(-2 * math.pi)
+        finally:
+            self.turning = False
+        response.success, response.message = ok, 'looked around' if ok else 'turning timed out'
+        return response
+
+    # --- 保存・読み込み ---
+
+    def on_save(self, _, response):
+        with self.lock:
+            if self.raw is None:
+                response.success, response.message = False, 'no map from slam_toolbox yet'
+                return response
+            os.makedirs(self.dir, exist_ok=True)
+            grid, resolution, origin = self.raw
+            np.savez_compressed(os.path.join(self.dir, 'raw.npz'), grid=grid, resolution=resolution, origin=origin)
+            self.write_meta()
+            if not os.path.exists(os.path.join(self.dir, 'zones.json')):
+                self.write_zones()
+        response.success, response.message = True, f'saved to {self.dir}'
+        return response
+
+    def write_meta(self):
+        if not os.path.isdir(self.dir):
+            return
+        meta = {'auto_angle_deg': math.degrees(self.auto_angle), 'manual_angle_deg': math.degrees(self.manual_angle),
+                'last_pose': self.last_pose}
+        self.write_json('meta.json', meta)
+
+    def write_json(self, name, data):
+        path = os.path.join(self.dir, name)
+        with open(path + '.tmp', 'w') as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(path + '.tmp', path)
+
+    def load(self):
+        path = os.path.join(self.dir, 'raw.npz')
+        if not os.path.exists(path):
+            self.get_logger().error(f'no saved map at {path}; make the map first')
+            return
+        d = np.load(path)
+        meta = json.load(open(os.path.join(self.dir, 'meta.json')))
+        zones = os.path.join(self.dir, 'zones.json')
+        with self.lock:
+            self.raw = (d['grid'], float(d['resolution']), d['origin'])
+            self.auto_angle = math.radians(meta['auto_angle_deg'])
+            self.manual_angle = math.radians(meta['manual_angle_deg'])
+            self.last_pose = meta.get('last_pose')
+            if os.path.exists(zones):
+                self.zones = json.load(open(zones))
+            self.publish_aligned()
+        self.zones_pub.publish(String(data=json.dumps(self.zones, ensure_ascii=False)))
+        self.get_logger().info(f'loaded {self.dir}: {len(self.zones["zones"])} keep-out zone(s), '
+                               f'{len(self.zones["goals"])} goal(s), angle {math.degrees(self.angle()):.1f} deg')
+
+    def save_pose(self):
+        if self.localized and self.last_pose is not None:
+            with self.lock:
+                self.write_meta()
+
+    # --- 進入禁止・行き先 ---
+
+    def on_zones_set(self, msg):
+        try:
+            data = json.loads(msg.data)
+            zones = [{k: float(z[k]) for k in ('x0', 'y0', 'x1', 'y1')} | {'id': str(z.get('id', i))}
+                     for i, z in enumerate(data.get('zones', []))]
+            goals = [{'name': str(g['name']), 'x': float(g['x']), 'y': float(g['y']), 'yaw': float(g.get('yaw', 0.0))}
+                     for g in data.get('goals', [])]
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            self.get_logger().warn(f'ignoring malformed zones: {e}')
+            return
+        with self.lock:
+            self.zones = {'zones': zones, 'goals': goals}
+            if os.path.isdir(self.dir):
+                self.write_zones()
+            if self.mode != 'mapping' and self.aligned is not None:
+                self.publish_mask()
+        self.zones_pub.publish(String(data=json.dumps(self.zones, ensure_ascii=False)))
+
+    def write_zones(self):
+        self.write_json('zones.json', self.zones)
+
+    def publish_mask(self):
+        """長方形の中を100(通れない)、外を0にした、地図と同じ格子の禁止マスク。"""
+        grid, resolution, origin = self.aligned
+        mask = np.zeros(grid.shape, dtype=np.int8)
+        h, w = grid.shape
+        for z in self.zones['zones']:
+            c0 = int(np.clip(math.floor((min(z['x0'], z['x1']) - origin[0]) / resolution), 0, w))
+            c1 = int(np.clip(math.ceil((max(z['x0'], z['x1']) - origin[0]) / resolution), 0, w))
+            r0 = int(np.clip(math.floor((min(z['y0'], z['y1']) - origin[1]) / resolution), 0, h))
+            r1 = int(np.clip(math.ceil((max(z['y0'], z['y1']) - origin[1]) / resolution), 0, h))
+            mask[r0:r1, c0:c1] = 100
+        self.mask_pub.publish(self.grid_msg(mask, resolution, origin))
+        info = CostmapFilterInfo(type=0, filter_mask_topic='/keepout_filter_mask', base=0.0, multiplier=1.0)
+        info.header.frame_id = self.map_frame
+        self.info_pub.publish(info)
+
+    # --- AMCLの初期位置 ---
+
+    def on_amcl_pose(self, _):
+        self.localized = True
+
+    def send_initial_pose(self):
+        if self.localized or self.last_pose is None:
+            return
+        x, y, yaw = self.last_pose
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = self.map_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.pose.pose.position.x, msg.pose.pose.position.y = float(x), float(y)
+        msg.pose.pose.orientation.z, msg.pose.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
+        msg.pose.covariance[0] = msg.pose.covariance[7] = 0.1 ** 2
+        msg.pose.covariance[35] = math.radians(10) ** 2
+        self.initial_pub.publish(msg)
+
+
+def main():
+    rclpy.init()
+    node = NavMap()
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+    try:
+        executor.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.cmd_pub.publish(Twist())
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

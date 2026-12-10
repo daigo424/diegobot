@@ -61,7 +61,7 @@ PKG                ?=
 PKG_NAME           := $(if $(PKG),$(notdir $(PKG)),)
 # サーバー側でだけ動かすパッケージ。ラズパイではビルド・依存導入の対象から外す
 # (edge/docker/Dockerfileのrosdep段にも同じ除外がある)。
-SERVER_PKGS        := amr_perception amr_moveit_config amr_manipulation amr_behaviors amr_robot_tools amr_teleop
+SERVER_PKGS        := amr_perception amr_moveit_config amr_manipulation amr_behaviors amr_robot_tools amr_teleop amr_navigation
 PI_WS_SRC_PATHS    := $(patsubst edge/workspace/%,%,$(filter-out $(addprefix edge/workspace/src/,$(SERVER_PKGS)),$(wildcard edge/workspace/src/*)))
 ifeq ($(UNAME_M),$(filter $(UNAME_M),aarch64 arm64))
 WS_SRC_PATHS       := $(PI_WS_SRC_PATHS)
@@ -466,6 +466,12 @@ vla-sim-eval:
 # 車体が動くため、周りに物が無い床で使う。先にmake perceptionも起動しておく。
 behaviors:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_behaviors behaviors.launch.py $(if $(RVIZ),use_rviz:=true)"
+
+# 見回して地図を作る(開発機でslam_toolboxとnav_mapを動かす)。スマホの地図のタブで見回し・保存する。
+# 保存先はdata/nav/maps/<MAP_NAME>/(元の地図・壁に合わせた角度・最後の位置・進入禁止の長方形・行き先)。
+MAP_NAME ?= home
+nav-map:
+	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation mapping.launch.py map_name:=$(MAP_NAME)"
 
 # Difyからロボットを動かすのに要る3つ(perception・behaviors・robot-tools)を1つの端末でまとめて起動する。
 # PICK=vlaなら、つかむ動作を学習したポリシー(make vla-pick)で行う。
