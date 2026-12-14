@@ -493,12 +493,14 @@ class _MapScreenState extends State<MapScreen> {
     setState(() => _busy = false);
     final values = res?['values'] as Map<String, dynamic>?;
     final mapSaved = res != null && res['result'] == true && values?['success'] == true;
-    _show(switch ((edited, mapSaved)) {
-      (true, true) => '長方形・行き先と地図を保存しました',
-      (true, false) => '長方形・行き先を保存しました',
-      (false, true) => '地図を保存しました',
-      (false, false) => '保存する変更はありません(地図はmake nav-mapの間だけ保存できます)',
-    });
+    _show(
+        switch ((edited, mapSaved)) {
+          (true, true) => '長方形・行き先と地図を保存しました',
+          (true, false) => '長方形・行き先を保存しました',
+          (false, true) => '地図を保存しました',
+          (false, false) => '保存する変更はありません(地図はmake nav-mapの間だけ保存できます)',
+        },
+        ok: edited || mapSaved);
   }
 
   void _setAngle(double delta) {
@@ -515,16 +517,29 @@ class _MapScreenState extends State<MapScreen> {
     setState(() => _busy = false);
     final values = res?['values'] as Map<String, dynamic>?;
     if (res == null || res['result'] != true || values == null) {
-      _show('$doingできませんでした(地図のノードが動いていないかもしれません)');
+      _show('$doingできませんでした(地図のノードが動いていないかもしれません)', ok: false);
     } else {
-      _show(values['success'] == true ? '$doing: ${values['message']}' : '$doingできませんでした: ${values['message']}');
+      final ok = values['success'] == true;
+      _show(ok ? '$doing: ${values['message']}' : '$doingできませんでした: ${values['message']}', ok: ok);
     }
   }
 
-  void _show(String text) {
+  /// okを渡すと、結果が分かるよう色と印を付けて長めに出す(渡さなければ途中の知らせ)。
+  void _show(String text, {bool? ok}) {
+    final content = ok == null
+        ? Text(text)
+        : Row(children: [
+            Icon(ok ? Icons.check_circle : Icons.error, color: Colors.white),
+            const SizedBox(width: 8),
+            Expanded(child: Text(text)),
+          ]);
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+      ..showSnackBar(SnackBar(
+        content: content,
+        backgroundColor: ok == null ? null : (ok ? Colors.green.shade700 : Colors.red.shade700),
+        duration: Duration(seconds: ok == null ? 4 : 5),
+      ));
   }
 
   // --- 画面 ---
@@ -554,7 +569,7 @@ class _MapScreenState extends State<MapScreen> {
       ),
       body: Column(
         children: [
-          ConnectionBanner(rosbridge: _ros),
+          ConnectionBanner(rosbridge: _ros, target: '開発機'),
           Expanded(
             child: LayoutBuilder(builder: (context, constraints) {
               _viewSize = constraints.biggest;

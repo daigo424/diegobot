@@ -2,11 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../services/rosbridge_service.dart';
 
-/// ロボット(rosbridge)とつながっていない間だけ、赤い帯と再接続のボタンを出す。
+/// rosbridgeとつながっていない間だけ、赤い帯と再接続のボタンを出す。
 class ConnectionBanner extends StatelessWidget {
-  const ConnectionBanner({super.key, required this.rosbridge});
+  const ConnectionBanner({super.key, required this.rosbridge, this.target = 'ロボット'});
 
   final RosbridgeService rosbridge;
+  // どこにつながっていないか(ロボットか開発機か)。
+  final String target;
 
   @override
   Widget build(BuildContext context) {
@@ -21,12 +23,13 @@ class ConnectionBanner extends StatelessWidget {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Text('未接続', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+              Text('$targetと未接続', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               const SizedBox(width: 12),
-              TextButton(
+              FilledButton.icon(
                 onPressed: rosbridge.retryNow,
-                style: TextButton.styleFrom(foregroundColor: Colors.white),
-                child: const Text('再接続'),
+                style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Colors.red.shade700),
+                icon: const Icon(Icons.refresh),
+                label: const Text('再接続'),
               ),
             ],
           ),
