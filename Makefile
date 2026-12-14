@@ -469,7 +469,7 @@ behaviors:
 
 # 見回して地図を作る(開発機でslam_toolboxとnav_mapを動かす)。スマホの地図のタブで見回し・保存する。
 # 保存先はdata/nav/maps/<MAP_NAME>/(元の地図・壁に合わせた角度・最後の位置・進入禁止の長方形・行き先)。
-MAP_NAME ?= home
+MAP_NAME ?= home2
 nav-map:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation mapping.launch.py map_name:=$(MAP_NAME)"
 
@@ -483,6 +483,18 @@ nav-run:
 PICK ?= moveit
 robot-agent:
 	@EXEC_NO_TTY='$(EXEC) -T' PICK=$(PICK) bash scripts/robot-agent.sh
+
+# アプリ・Difyから使う開発機側の仕組みを全部起動する: Dify、ROSのコンテナ(diegobot・perception・rosbridge)、
+# perception・behaviors・robot-tools・nav-run(保存した地図MAP_NAMEで行き先へ行く。NAV=0で外す)。
+# ROSの部分はこの端末で動き、Ctrl+Cで止まる(Difyとコンテナは残る)。make upと違い、コンテナを作り直さず
+# install-packagesもしない(作り直すと、コンテナに手で入れたパッケージが消える)。地図を作る時はNAV=0にしてmake nav-mapを別に動かす。
+NAV ?= 1
+server-up: dify-up
+	$(COMPOSE) --env-file $(EDGE_ENV) up -d --no-recreate $(ROS2_SERVICE) perception rosbridge
+	@EXEC_NO_TTY='$(EXEC) -T' PICK=$(PICK) NAV=$(NAV) MAP_NAME=$(MAP_NAME) bash scripts/robot-agent.sh
+
+server-down: dify-down
+	docker compose -f server/object_db/docker-compose.yml down
 
 # Dify(LLM)から探す・近づく・つかむ・置く・地図の行き先へ行く(go_to)を呼ぶHTTP API(/openapi.jsonがスキーマ)。
 # make perceptionとmake behaviorsも起動しておく。go_toを使うならmake nav-runも。

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make perception・behaviors・robot-toolsをまとめて起動し、ログの各行に名前を付ける。
+# make perception・behaviors・robot-tools(NAV=1ならnav-runも)をまとめて起動し、ログの各行に名前を付ける。
 # Ctrl+Cか、どれか1つが終わると3つとも止める(launchの子が残らないよう、コンテナ内のプロセスが消えるまで待つ)。
 set -u
 
@@ -10,6 +10,8 @@ targets=(
   "robot-tools|diegobot_container|amr_robot_tools"
 )
 [ "${PICK:-moveit}" = vla ] && targets+=("vla-pick|diegobot_container|amr_teleop/vla_pick|lib/amr_teleop/vla_pick")
+# make nav-mapも同じパターンに当たるため、地図を作っている間は二重起動の確かめで止まる(どちらもmap→odomを出す)。
+[ "${NAV:-0}" = 1 ] && targets+=("nav-run|diegobot_container|amr_navigation|lib/nav2_")
 
 # diegobot_containerはpid: hostのため、コンテナ内のpgrepだとホストの同じ文字列を含むプロセス
 # (docker compose execの手元側など)まで拾う。そのコンテナに属するプロセスだけをdocker topで選ぶ。
@@ -67,6 +69,7 @@ for t in "${targets[@]}"; do
   name=${t%%|*}
   # TTYを3つが取り合うとCtrl+Cが1つにしか届かないため、TTY無しで動かす。
   make --no-print-directory "$name" "EXEC=$EXEC_NO_TTY -e PYTHONUNBUFFERED=1" "PICK=${PICK:-moveit}" \
+    "MAP_NAME=${MAP_NAME:-home2}" \
     > >(sed -u "s/^/[$name] /") 2>&1 &
 done
 
