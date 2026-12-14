@@ -212,7 +212,6 @@ class NavMap(Node):
             self.create_service(Trigger, '~/look_around', self.on_look_around, callback_group=group)
             self.create_service(Trigger, '~/save', self.on_save, callback_group=group)
             self.create_service(Trigger, '~/rewind_map', self.on_rewind_map, callback_group=group)
-            self.create_service(Trigger, '~/align_to_tag', self.on_align_to_tag)
             self.create_service(Trigger, '~/clear_map', self.on_clear_map, callback_group=group)
             self.reset_client = self.create_client(Reset, '/slam_toolbox/reset', callback_group=group)
             self.serialize_client = self.create_client(SerializePoseGraph, '/slam_toolbox/serialize_map',
@@ -282,25 +281,6 @@ class NavMap(Node):
             self.turn_zones(self.angle() - before)
             self.publish_aligned()
             self.keep_meta()
-
-    def on_align_to_tag(self, _, response):
-        """タグを貼った壁が地図の上に来るよう、壁にそろえた向きのまま90°単位で回す。"""
-        tags = {**self.saved_tags, **self.median_tags()}
-        with self.lock:
-            if self.raw is None or not tags:
-                response.success = False
-                response.message = 'no map yet' if self.raw is None else 'no AprilTag seen yet'
-                return response
-            # タグの表(部屋の側)が地図の下(-y)を向く角度に一番近い、壁にそろえた角度。
-            tag_id = min(tags)
-            quarter = round((tags[tag_id][2] + math.pi / 2 - self.auto_angle) / (math.pi / 2)) % 4
-            before = self.angle()
-            self.manual_angle = math.radians(90 * (quarter if quarter < 3 else -1))
-            self.turn_zones(self.angle() - before)
-            self.publish_aligned()
-            self.keep_meta()
-        response.success, response.message = True, f'AprilTag {tag_id} is now at the top'
-        return response
 
     def turn_zones(self, delta):
         """地図を90°単位で回した時に、長方形と行き先も一緒に回す(それ以外の小さな回転では動かさない)。"""
