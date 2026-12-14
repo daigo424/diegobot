@@ -597,6 +597,21 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
+  Future<void> _confirmThenCall(String service, String title, String body) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(body),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('やめる')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(title)),
+        ],
+      ),
+    );
+    if (ok == true && mounted) await _call(service, title);
+  }
+
   /// okを渡すと、結果が分かるよう色と印を付けて長めに出す(渡さなければ途中の知らせ)。
   void _show(String text, {bool? ok}) {
     final content = ok == null
@@ -630,12 +645,19 @@ class _MapScreenState extends State<MapScreen> {
               'look' => _call('look_around', '見回し', timeout: const Duration(seconds: 150)),
               'save_map' => _call('save', '地図の保存'),
               'localize' => _call('localize', '位置の探し直し'),
+              'rewind' => _confirmThenCall('rewind_map', '保存した地図に戻す',
+                  '最後に保存した後に広げた所を捨てて、保存した地図に戻します。ロボットの位置はAprilTag(見えなければスキャン)で決め直します。'),
+              'clear' => _confirmThenCall('clear_map', '地図を空にする',
+                  '今の地図を捨てて、今いる所から作り直します。保存した地図は、次に保存するまで残ります。進入禁止の長方形と行き先は前の地図の位置のままなので、合わなければ描き直してください。'),
               _ => null,
             },
             itemBuilder: (context) => const [
               PopupMenuItem(value: 'look', child: Text('見回して地図を作る')),
               PopupMenuItem(value: 'save_map', child: Text('地図を保存する')),
               PopupMenuItem(value: 'localize', child: Text('位置を探し直す')),
+              PopupMenuDivider(),
+              PopupMenuItem(value: 'rewind', child: Text('保存した地図に戻す(地図作りの間)')),
+              PopupMenuItem(value: 'clear', child: Text('地図を空にする(地図作りの間)')),
             ],
           ),
         ],
