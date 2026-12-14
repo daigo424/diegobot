@@ -1,0 +1,4 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "diegobot") (type "KiCad") (uri "${KIPRJMOD}/diegobot.kicad_sym") (options "") (descr ""))
+)

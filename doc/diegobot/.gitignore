@@ -1,0 +1,8 @@
+.history/
+*.kicad_prl
+*.kicad_pcb
+*.net
+~*.lck
+*-backups/
+*.bak
+_restore_backup_*/
