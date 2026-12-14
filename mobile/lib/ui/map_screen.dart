@@ -474,33 +474,25 @@ class _MapScreenState extends State<MapScreen> {
     });
   }
 
-  // 長方形・行き先の変更を送り、地図を作っている間(地図のノードに~/saveがある間)は地図も保存する。
-  // 地図だけ作って長方形を描かない時も押せるよう、変更が無くても押せる。
+  // 長方形・行き先を送り(変更が無くても送る)、地図を作っている間(地図のノードに~/saveがある間)は地図も保存する。
   Future<void> _save() async {
-    final edited = _dirty;
-    if (edited) {
-      _ros.publish('$_node/zones_set', 'std_msgs/msg/String', {
-        'data': jsonEncode({
-          'zones': _zones.map((z) => z.toJson()).toList(),
-          'goals': _goals.map((g) => g.toJson()).toList(),
-        }),
-      });
-      setState(() => _dirty = false);
-    }
-    setState(() => _busy = true);
+    _ros.publish('$_node/zones_set', 'std_msgs/msg/String', {
+      'data': jsonEncode({
+        'zones': _zones.map((z) => z.toJson()).toList(),
+        'goals': _goals.map((g) => g.toJson()).toList(),
+      }),
+    });
+    setState(() {
+      _dirty = false;
+      _busy = true;
+    });
     final res = await _ros.callService('$_node/save', timeout: const Duration(seconds: 5));
     if (!mounted) return;
     setState(() => _busy = false);
-    final values = res?['values'] as Map<String, dynamic>?;
-    final mapSaved = res != null && res['result'] == true && values?['success'] == true;
-    _show(
-        switch ((edited, mapSaved)) {
-          (true, true) => '長方形・行き先と地図を保存しました',
-          (true, false) => '長方形・行き先を保存しました',
-          (false, true) => '地図を保存しました',
-          (false, false) => '保存する変更はありません(地図はmake nav-mapの間だけ保存できます)',
-        },
-        ok: edited || mapSaved);
+    // 失敗した時のvaluesは、結果の中身ではなくエラーの文字列になる。
+    final values = res?['values'] is Map<String, dynamic> ? res!['values'] as Map<String, dynamic> : null;
+    final mapSaved = res?['result'] == true && values?['success'] == true;
+    _show(mapSaved ? '長方形・行き先と地図を保存しました' : '長方形・行き先を保存しました', ok: true);
   }
 
   void _setAngle(double delta) {
@@ -515,7 +507,8 @@ class _MapScreenState extends State<MapScreen> {
     final res = await _ros.callService('$_node/$service', timeout: timeout);
     if (!mounted) return;
     setState(() => _busy = false);
-    final values = res?['values'] as Map<String, dynamic>?;
+    // 失敗した時のvaluesは、結果の中身ではなくエラーの文字列になる。
+    final values = res?['values'] is Map<String, dynamic> ? res!['values'] as Map<String, dynamic> : null;
     if (res == null || res['result'] != true || values == null) {
       _show('$doingできませんでした(地図のノードが動いていないかもしれません)', ok: false);
     } else {
