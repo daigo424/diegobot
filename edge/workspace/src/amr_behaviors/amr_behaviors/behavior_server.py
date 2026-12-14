@@ -1,4 +1,5 @@
 import copy
+import json
 import math
 import os
 import threading
@@ -148,6 +149,7 @@ class BehaviorServer(Node):
         group = ReentrantCallbackGroup()
         self.odom = None
         self.scan = None
+        self.zones = []
         self.gaze = None
         self.joints = {}
         self.busy = False
@@ -161,6 +163,7 @@ class BehaviorServer(Node):
         self.create_subscription(Odometry, '/odometry/filtered', self.on_odom, 10, callback_group=group)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, '/robot_description', self.on_description, latched, callback_group=group)
+        self.create_subscription(String, '/nav_map/zones', self.on_zones, latched, callback_group=group)
         self.create_subscription(JointState, '/joint_states', self.on_joint_states, 10, callback_group=group)
         self.arm_client = ActionClient(self, FollowJointTrajectory, '/arm_group_controller/follow_joint_trajectory',
                                        callback_group=group)
@@ -214,6 +217,13 @@ class BehaviorServer(Node):
                 f.write(f'{self.net_yaw:.4f}')
         except OSError as e:
             self.get_logger().warn(f'cannot save the total rotation: {e}', throttle_duration_sec=60.0)
+
+    def on_zones(self, msg):
+        try:
+            self.zones = [(min(z['x0'], z['x1']), min(z['y0'], z['y1']), max(z['x0'], z['x1']), max(z['y0'], z['y1']))
+                          for z in json.loads(msg.data).get('zones', [])]
+        except (ValueError, KeyError, TypeError) as e:
+            self.get_logger().warn(f'ignoring malformed /nav_map/zones: {e}')
 
     def on_scan(self, msg):
         self.scan = msg
@@ -862,7 +872,9 @@ class BehaviorServer(Node):
             raise Failed(SearchObject.Result.FAILED, f'arm move failed (MoveIt error code {code})')
 
     def obstacle(self, forward):
-        """進む向きのすぐ近くに物があれば(または/scanが古ければ)その説明、無ければ空文字。"""
+        """進む向きのすぐ近くに物か進入禁止の長方形があれば(または/scanが古ければ)その説明、無ければ空文字。"""
+        if keepout := self.keepout(forward):
+            return keepout
         # LiDARの高さ(天板の上)より低い物は見えないので、壁や家具など背の高い物だけ止まれる。
         scan = self.scan
         if scan is None:
@@ -882,6 +894,26 @@ class BehaviorServer(Node):
         i = np.argmin(np.abs(x[hit]))
         return (f'obstacle {"ahead" if forward else "behind"} at ({x[hit][i]:.3f}, {y[hit][i]:.3f}) from base_link, '
                 f'{int(hit.sum())} point(s)')
+
+    def keepout(self, forward):
+        """進む向きの車体の端からstop_distance先(左右の端と真ん中)が進入禁止の長方形に入るなら、その説明。
+        地図の上の位置が分からない時(ナビを動かしていない時)は、長方形を見ずに空文字を返す。"""
+        if not self.zones:
+            return ''
+        try:
+            t = self.tf_buffer.lookup_transform('map', 'base_link', Time(), timeout=Duration(seconds=0.1))
+        except TransformException:
+            return ''
+        x0, y0 = t.transform.translation.x, t.transform.translation.y
+        yaw = yaw_of(t.transform.rotation)
+        ahead = self.front_x + self.stop_distance if forward else -(self.back_x + self.stop_distance)
+        c, s = math.cos(yaw), math.sin(yaw)
+        for side in (-self.half_width, 0.0, self.half_width):
+            px, py = x0 + ahead * c - side * s, y0 + ahead * s + side * c
+            for zx0, zy0, zx1, zy1 in self.zones:
+                if zx0 <= px <= zx1 and zy0 <= py <= zy1:
+                    return f'keep-out zone {"ahead" if forward else "behind"} at ({px:.2f}, {py:.2f}) on the map'
+        return ''
 
     def current_pose(self):
         odom = self.odom
