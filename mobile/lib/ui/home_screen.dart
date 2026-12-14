@@ -50,7 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
       body: IndexedStack(
         index: _tab,
         children: [
-          JoystickScreen(rosbridge: _rosbridge),
+          JoystickScreen(rosbridge: _rosbridge, serverRosbridge: _serverRosbridge, active: _tab == 0),
           CameraScreen(rosbridge: _rosbridge, serverRosbridge: _serverRosbridge, active: _tab == _cameraTab),
           // 地図のノードは開発機で動くため、サーバーのrosbridgeとやり取りする。
           MapScreen(rosbridge: _serverRosbridge, active: _tab == _mapTab),

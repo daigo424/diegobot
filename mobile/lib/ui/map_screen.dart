@@ -50,6 +50,128 @@ class GridMap {
       Offset(originX + pixel.dx * resolution, originY + (height - pixel.dy) * resolution);
 }
 
+/// OccupancyGridのメッセージを画像にする(格子の0行目は一番下なので、画像の下の行へ置く)。
+Future<GridMap?> decodeGridMap(Map<String, dynamic> msg) async {
+  final info = msg['info'] as Map<String, dynamic>;
+  final width = info['width'] as int, height = info['height'] as int;
+  final origin = (info['origin'] as Map<String, dynamic>)['position'] as Map<String, dynamic>;
+  final data = (msg['data'] as List).cast<num>();
+  if (data.length != width * height || width == 0 || height == 0) return null;
+  final pixels = Uint8List(width * height * 4);
+  for (var row = 0; row < height; row++) {
+    for (var col = 0; col < width; col++) {
+      final v = data[row * width + col].toInt();
+      final shade = v < 0 ? 205 : (v >= 65 ? 30 : 255);
+      final i = ((height - 1 - row) * width + col) * 4;
+      pixels[i] = pixels[i + 1] = pixels[i + 2] = shade;
+      pixels[i + 3] = 255;
+    }
+  }
+  final completer = Completer<ui.Image>();
+  ui.decodeImageFromPixels(pixels, width, height, ui.PixelFormat.rgba8888, completer.complete);
+  return GridMap(await completer.future, (info['resolution'] as num).toDouble(), (origin['x'] as num).toDouble(),
+      (origin['y'] as num).toDouble(), width, height);
+}
+
+(Offset, double) decodePose(Map<String, dynamic> msg) {
+  final pose = msg['pose'] as Map<String, dynamic>;
+  final p = pose['position'] as Map<String, dynamic>;
+  final q = pose['orientation'] as Map<String, dynamic>;
+  return (
+    Offset((p['x'] as num).toDouble(), (p['y'] as num).toDouble()),
+    2 * math.atan2((q['z'] as num).toDouble(), (q['w'] as num).toDouble()),
+  );
+}
+
+/// 操縦の画面に置く、見るだけの小さな地図(地図全体とロボットの位置・向き)。地図を作りながら走らせる時に使う。
+class MiniMap extends StatefulWidget {
+  const MiniMap({super.key, required this.rosbridge, required this.active});
+
+  final RosbridgeService rosbridge;
+  final bool active;
+
+  @override
+  State<MiniMap> createState() => _MiniMapState();
+}
+
+class _MiniMapState extends State<MiniMap> {
+  GridMap? _map;
+  Offset? _robot;
+  double _robotYaw = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _subscribe();
+  }
+
+  @override
+  void didUpdateWidget(MiniMap old) {
+    super.didUpdateWidget(old);
+    if (old.active != widget.active) widget.active ? _subscribe() : _unsubscribe();
+  }
+
+  @override
+  void dispose() {
+    _unsubscribe();
+    super.dispose();
+  }
+
+  void _subscribe() {
+    if (!widget.active) return;
+    widget.rosbridge.subscribe('$_node/map', 'nav_msgs/msg/OccupancyGrid', _onMap, throttleMs: 1000, owner: this);
+    widget.rosbridge
+        .subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200, owner: this);
+  }
+
+  void _unsubscribe() {
+    widget.rosbridge.unsubscribe('$_node/map', owner: this);
+    widget.rosbridge.unsubscribe('$_node/robot_pose', owner: this);
+  }
+
+  Future<void> _onMap(Map<String, dynamic> msg) async {
+    final map = await decodeGridMap(msg);
+    if (map != null && mounted) setState(() => _map = map);
+  }
+
+  void _onPose(Map<String, dynamic> msg) {
+    final (pos, yaw) = decodePose(msg);
+    setState(() {
+      _robot = pos;
+      _robotYaw = yaw;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final map = _map;
+    if (map == null) {
+      return const Center(child: Text('地図はまだありません(開発機でmake nav-mapかmake nav-runを起動する)'));
+    }
+    return LayoutBuilder(builder: (context, constraints) {
+      final size = constraints.biggest;
+      final scale = math.min(size.width / map.width, size.height / map.height) * 0.95;
+      final offset = Offset((size.width - map.width * scale) / 2, (size.height - map.height * scale) / 2);
+      return ClipRect(
+        child: CustomPaint(
+          size: Size.infinite,
+          painter: _MapPainter(
+            map: map,
+            scale: scale,
+            offset: offset,
+            robot: _robot,
+            robotYaw: _robotYaw,
+            zones: const [],
+            goals: const [],
+            selectedZone: null,
+            selectedGoal: null,
+          ),
+        ),
+      );
+    });
+  }
+}
+
 enum _Tool { none, addZone, addGoal }
 
 enum _Drag { none, view, moveZone, resizeZone, newZone, moveGoal }
@@ -121,53 +243,32 @@ class _MapScreenState extends State<MapScreen> {
 
   void _subscribe() {
     if (!widget.active) return;
-    _ros.subscribe('$_node/map', 'nav_msgs/msg/OccupancyGrid', _onMap, throttleMs: 1000);
-    _ros.subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200);
+    _ros.subscribe('$_node/map', 'nav_msgs/msg/OccupancyGrid', _onMap, throttleMs: 1000, owner: this);
+    _ros.subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200, owner: this);
     _ros.subscribe('$_node/zones', 'std_msgs/msg/String', _onZones);
     _ros.subscribe('$_node/angle', 'std_msgs/msg/Float64', (m) => setState(() => _angle = (m['data'] as num).toDouble()));
   }
 
   void _unsubscribe() {
     for (final t in ['map', 'robot_pose', 'zones', 'angle']) {
-      _ros.unsubscribe('$_node/$t');
+      _ros.unsubscribe('$_node/$t', owner: this);
     }
   }
 
   Future<void> _onMap(Map<String, dynamic> msg) async {
-    final info = msg['info'] as Map<String, dynamic>;
-    final width = info['width'] as int, height = info['height'] as int;
-    final origin = (info['origin'] as Map<String, dynamic>)['position'] as Map<String, dynamic>;
-    final data = (msg['data'] as List).cast<num>();
-    if (data.length != width * height) return;
-    final pixels = Uint8List(width * height * 4);
-    // 格子の0行目は一番下(yが小さい側)なので、画像の下の行へ置く。
-    for (var row = 0; row < height; row++) {
-      for (var col = 0; col < width; col++) {
-        final v = data[row * width + col].toInt();
-        final shade = v < 0 ? 205 : (v >= 65 ? 30 : 255);
-        final i = ((height - 1 - row) * width + col) * 4;
-        pixels[i] = pixels[i + 1] = pixels[i + 2] = shade;
-        pixels[i + 3] = 255;
-      }
-    }
-    final completer = Completer<ui.Image>();
-    ui.decodeImageFromPixels(pixels, width, height, ui.PixelFormat.rgba8888, completer.complete);
-    final image = await completer.future;
-    if (!mounted) return;
+    final map = await decodeGridMap(msg);
+    if (map == null || !mounted) return;
     setState(() {
-      _map = GridMap(image, (info['resolution'] as num).toDouble(), (origin['x'] as num).toDouble(),
-          (origin['y'] as num).toDouble(), width, height);
+      _map = map;
       if (!_fitted) _fit();
     });
   }
 
   void _onPose(Map<String, dynamic> msg) {
-    final pose = msg['pose'] as Map<String, dynamic>;
-    final p = pose['position'] as Map<String, dynamic>;
-    final q = pose['orientation'] as Map<String, dynamic>;
+    final (pos, yaw) = decodePose(msg);
     setState(() {
-      _robot = Offset((p['x'] as num).toDouble(), (p['y'] as num).toDouble());
-      _robotYaw = 2 * math.atan2((q['z'] as num).toDouble(), (q['w'] as num).toDouble());
+      _robot = pos;
+      _robotYaw = yaw;
     });
   }
 
@@ -373,15 +474,31 @@ class _MapScreenState extends State<MapScreen> {
     });
   }
 
-  void _save() {
-    _ros.publish('$_node/zones_set', 'std_msgs/msg/String', {
-      'data': jsonEncode({
-        'zones': _zones.map((z) => z.toJson()).toList(),
-        'goals': _goals.map((g) => g.toJson()).toList(),
-      }),
+  // 長方形・行き先の変更を送り、地図を作っている間(地図のノードに~/saveがある間)は地図も保存する。
+  // 地図だけ作って長方形を描かない時も押せるよう、変更が無くても押せる。
+  Future<void> _save() async {
+    final edited = _dirty;
+    if (edited) {
+      _ros.publish('$_node/zones_set', 'std_msgs/msg/String', {
+        'data': jsonEncode({
+          'zones': _zones.map((z) => z.toJson()).toList(),
+          'goals': _goals.map((g) => g.toJson()).toList(),
+        }),
+      });
+      setState(() => _dirty = false);
+    }
+    setState(() => _busy = true);
+    final res = await _ros.callService('$_node/save', timeout: const Duration(seconds: 5));
+    if (!mounted) return;
+    setState(() => _busy = false);
+    final values = res?['values'] as Map<String, dynamic>?;
+    final mapSaved = res != null && res['result'] == true && values?['success'] == true;
+    _show(switch ((edited, mapSaved)) {
+      (true, true) => '長方形・行き先と地図を保存しました',
+      (true, false) => '長方形・行き先を保存しました',
+      (false, true) => '地図を保存しました',
+      (false, false) => '保存する変更はありません(地図はmake nav-mapの間だけ保存できます)',
     });
-    setState(() => _dirty = false);
-    _show('保存しました');
   }
 
   void _setAngle(double delta) {
@@ -500,7 +617,7 @@ class _MapScreenState extends State<MapScreen> {
                   _action(Icons.flag, _tool == _Tool.addGoal ? 'やめる' : '行き先', labels,
                       () => setState(() => _tool = _tool == _Tool.addGoal ? _Tool.none : _Tool.addGoal)),
                   _action(Icons.delete, '削除', labels, selected ? _deleteSelected : null),
-                  _action(Icons.save, '保存', labels, _dirty ? _save : null, primary: true),
+                  _action(Icons.save, '保存', labels, _busy ? null : _save, primary: true),
                 ],
               );
             }),

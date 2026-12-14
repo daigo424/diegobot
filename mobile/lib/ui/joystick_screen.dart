@@ -3,6 +3,7 @@ import 'package:flutter_joystick/flutter_joystick.dart';
 
 import '../services/rosbridge_service.dart';
 import 'connection_banner.dart';
+import 'map_screen.dart';
 
 const _maxLinearSpeed = 0.5; // m/s
 const _maxAngularSpeed = 1.0; // rad/s
@@ -12,9 +13,12 @@ const _gripperOpen = 0.7; // rad
 const _gripperClose = -0.1745; // rad
 
 class JoystickScreen extends StatefulWidget {
-  const JoystickScreen({super.key, required this.rosbridge});
+  const JoystickScreen({super.key, required this.rosbridge, required this.serverRosbridge, required this.active});
 
   final RosbridgeService rosbridge;
+  // 地図のノードは開発機で動くため、地図はサーバーのrosbridgeから受ける。
+  final RosbridgeService serverRosbridge;
+  final bool active;
 
   @override
   State<JoystickScreen> createState() => _JoystickScreenState();
@@ -46,6 +50,14 @@ class _JoystickScreenState extends State<JoystickScreen> {
         children: [
           ConnectionBanner(rosbridge: _rosbridge),
           Expanded(
+            flex: 2,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+              child: MiniMap(rosbridge: widget.serverRosbridge, active: widget.active),
+            ),
+          ),
+          Expanded(
+            flex: 3,
             child: Center(
               child: Joystick(
                 period: _sendPeriod,

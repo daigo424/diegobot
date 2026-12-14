@@ -10,9 +10,10 @@ const _robotHostname = 'diegobot.local';
 const _reconnectDelay = Duration(seconds: 2);
 
 class _Subscription {
-  _Subscription(this.topic, this.type, this.throttleMs, this.onMessage);
+  _Subscription(this.topic, this.type, this.throttleMs, this.onMessage, this.owner);
 
   final String topic;
+  final Object? owner;
   final String type;
   final int throttleMs;
   final void Function(Map<String, dynamic> msg) onMessage;
@@ -129,14 +130,23 @@ class RosbridgeService {
   }
 
   /// 1つのトピックにつき購読は1つだけ持つ。接続し直したときは自動で購読し直す。
-  void subscribe(String topic, String type, void Function(Map<String, dynamic> msg) onMessage, {int throttleMs = 0}) {
-    unsubscribe(topic);
-    final sub = _Subscription(topic, type, throttleMs, onMessage);
+  /// ownerを渡すと、同じトピックを別の画面が購読し直した後は、その画面のunsubscribeでは止めない
+  /// (タブを切り替えた時、新しい画面の購読の後に古い画面の購読の取り消しが来るため)。
+  void subscribe(String topic, String type, void Function(Map<String, dynamic> msg) onMessage,
+      {int throttleMs = 0, Object? owner}) {
+    _remove(topic);
+    final sub = _Subscription(topic, type, throttleMs, onMessage, owner);
     _subscriptions[topic] = sub;
     if (isConnected.value) _sendSubscribe(sub);
   }
 
-  void unsubscribe(String topic) {
+  void unsubscribe(String topic, {Object? owner}) {
+    final sub = _subscriptions[topic];
+    if (sub == null || (owner != null && sub.owner != owner)) return;
+    _remove(topic);
+  }
+
+  void _remove(String topic) {
     if (_subscriptions.remove(topic) == null) return;
     if (isConnected.value) _channel?.sink.add(jsonEncode({'op': 'unsubscribe', 'id': topic, 'topic': topic}));
   }
