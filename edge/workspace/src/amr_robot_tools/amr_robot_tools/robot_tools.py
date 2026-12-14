@@ -151,7 +151,7 @@ class RobotToolsNode(Node):
         # Nav2の車体の外形はアームを上に向けた姿勢で車体に収まる前提なので、走る前にこの姿勢へ動かす。空なら動かさない。
         self.travel_joints = self.declare_parameter(
             'travel_arm_joints', ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']).value
-        self.travel_positions = self.declare_parameter('travel_arm_positions', [0.0, 0.0, 0.0, 0.0, -1.5708]).value
+        self.travel_positions = self.declare_parameter('travel_arm_positions', [0.0, -1.65, 1.4, -1.0, -1.5708]).value
         self.arm_velocity = self.declare_parameter('travel_arm_velocity', 0.5).value
         self.joints = {}
         # 行き先は地図のノード(nav_map)がスマホの地図のタブで編集された分も含めて出し直す。
