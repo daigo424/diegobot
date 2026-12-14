@@ -50,6 +50,19 @@ class GridMap {
       Offset(originX + pixel.dx * resolution, originY + (height - pixel.dy) * resolution);
 }
 
+(List<Zone>, List<Goal>) decodeZones(Map<String, dynamic> msg) {
+  final data = jsonDecode(msg['data'] as String) as Map<String, dynamic>;
+  final zones = (data['zones'] as List? ?? [])
+      .map((z) => Zone(z['id'].toString(), (z['x0'] as num).toDouble(), (z['y0'] as num).toDouble(),
+          (z['x1'] as num).toDouble(), (z['y1'] as num).toDouble()))
+      .toList();
+  final goals = (data['goals'] as List? ?? [])
+      .map((g) => Goal(g['name'] as String, (g['x'] as num).toDouble(), (g['y'] as num).toDouble(),
+          (g['yaw'] as num? ?? 0).toDouble()))
+      .toList();
+  return (zones, goals);
+}
+
 /// 地図にある AprilTag。yawはタグの表の向き。
 class TagMark {
   TagMark(this.id, this.x, this.y, this.yaw);
@@ -141,6 +154,8 @@ class _MiniMapState extends State<MiniMap> {
   Offset? _robot;
   double _robotYaw = 0;
   List<TagMark> _tags = const [];
+  List<Zone> _zones = const [];
+  List<Goal> _goals = const [];
   // 画面の短い辺に映す長さ(m)。ロボットを真ん中に置いて追う。
   static const _minSpan = 1.0, _maxSpan = 20.0;
   double _span = 3.0;
@@ -171,13 +186,20 @@ class _MiniMapState extends State<MiniMap> {
         .subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200, owner: this);
     widget.rosbridge.subscribe('$_node/tags', 'std_msgs/msg/String', (m) => setState(() => _tags = decodeTags(m)),
         owner: this);
+    widget.rosbridge.subscribe('$_node/zones', 'std_msgs/msg/String', (m) {
+      final (zones, goals) = decodeZones(m);
+      setState(() {
+        _zones = zones;
+        _goals = goals;
+      });
+    }, owner: this);
     widget.rosbridge.subscribe('$_node/notice', 'std_msgs/msg/String', (m) {
       if (mounted) showLocalizeNotice(context, m);
     }, owner: this);
   }
 
   void _unsubscribe() {
-    for (final t in ['map', 'robot_pose', 'tags', 'notice']) {
+    for (final t in ['map', 'robot_pose', 'tags', 'zones', 'notice']) {
       widget.rosbridge.unsubscribe('$_node/$t', owner: this);
     }
   }
@@ -224,8 +246,8 @@ class _MiniMapState extends State<MiniMap> {
                 offset: offset,
                 robot: _robot,
                 robotYaw: _robotYaw,
-                zones: const [],
-                goals: const [],
+                zones: _zones,
+                goals: _goals,
                 tags: _tags,
                 selectedZone: null,
                 selectedGoal: null,
@@ -321,8 +343,9 @@ class _MapScreenState extends State<MapScreen> {
     if (!widget.active) return;
     _ros.subscribe('$_node/map', 'nav_msgs/msg/OccupancyGrid', _onMap, throttleMs: 1000, owner: this);
     _ros.subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200, owner: this);
-    _ros.subscribe('$_node/zones', 'std_msgs/msg/String', _onZones);
-    _ros.subscribe('$_node/angle', 'std_msgs/msg/Float64', (m) => setState(() => _angle = (m['data'] as num).toDouble()));
+    _ros.subscribe('$_node/zones', 'std_msgs/msg/String', _onZones, owner: this);
+    _ros.subscribe('$_node/angle', 'std_msgs/msg/Float64', (m) => setState(() => _angle = (m['data'] as num).toDouble()),
+        owner: this);
     _ros.subscribe('$_node/tags', 'std_msgs/msg/String', (m) => setState(() => _tags = decodeTags(m)), owner: this);
     _ros.subscribe('$_node/notice', 'std_msgs/msg/String', (m) {
       if (mounted) showLocalizeNotice(context, m);
@@ -355,16 +378,14 @@ class _MapScreenState extends State<MapScreen> {
   void _onZones(Map<String, dynamic> msg) {
     // 保存していない編集は、ノードから届いた古い内容で上書きしない。
     if (_dirty) return;
-    final data = jsonDecode(msg['data'] as String) as Map<String, dynamic>;
+    final (zones, goals) = decodeZones(msg);
     setState(() {
       _zones
         ..clear()
-        ..addAll((data['zones'] as List? ?? []).map((z) => Zone(z['id'].toString(), (z['x0'] as num).toDouble(),
-            (z['y0'] as num).toDouble(), (z['x1'] as num).toDouble(), (z['y1'] as num).toDouble())));
+        ..addAll(zones);
       _goals
         ..clear()
-        ..addAll((data['goals'] as List? ?? []).map((g) => Goal(g['name'] as String, (g['x'] as num).toDouble(),
-            (g['y'] as num).toDouble(), (g['yaw'] as num? ?? 0).toDouble())));
+        ..addAll(goals);
     });
   }
 
