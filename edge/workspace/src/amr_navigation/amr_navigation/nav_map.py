@@ -623,9 +623,9 @@ class NavMap(Node):
                 del log[:-50]
 
     def publish_tags(self):
-        """地図にあるタグの位置(そろえた地図の座標)。地図作りの間は向きをそろえ直すことがあるため毎回作る。"""
+        """地図にあるタグと、地図作りの間に見たタグの位置(そろえた地図の座標)。向きをそろえ直すことがあるため毎回作る。"""
         tags = []
-        for tag_id, (x, y, yaw) in sorted(self.saved_tags.items()):
+        for tag_id, (x, y, yaw) in sorted({**self.saved_tags, **self.median_tags()}.items()):
             (x, y), yaw = rot(-self.angle()) @ np.array([x, y]), yaw - self.angle()
             tags.append({'id': tag_id, 'x': float(x), 'y': float(y), 'yaw': float(yaw)})
         self.tags_pub.publish(String(data=json.dumps(tags)))
@@ -633,12 +633,17 @@ class NavMap(Node):
     def notice(self, kind, source):
         self.notice_pub.publish(String(data=json.dumps({'kind': kind, 'by': source})))
 
-    def update_saved_tags(self):
-        """地図作りの間に見たタグの位置(slam_toolboxの地図の座標)の中央値を、保存するタグにする。"""
-        for tag_id, log in self.tag_log.items():
+    def median_tags(self):
+        """地図作りの間に見たタグの位置(slam_toolboxの地図の座標)の中央値。"""
+        tags = {}
+        for tag_id, log in list(self.tag_log.items()):
             a = np.array(log)
             yaw = math.atan2(np.median(np.sin(a[:, 2])), np.median(np.cos(a[:, 2])))
-            self.saved_tags[tag_id] = (float(np.median(a[:, 0])), float(np.median(a[:, 1])), yaw)
+            tags[tag_id] = (float(np.median(a[:, 0])), float(np.median(a[:, 1])), yaw)
+        return tags
+
+    def update_saved_tags(self):
+        self.saved_tags.update(self.median_tags())
 
     def pose_from_tag(self, raw_frame=False, max_age=2.0):
         """最近見えた、地図にあるタグから出したロボットの位置。raw_frameならslam_toolboxの地図の座標、でなければ
