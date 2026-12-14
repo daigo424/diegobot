@@ -468,7 +468,9 @@ behaviors:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_behaviors behaviors.launch.py $(if $(RVIZ),use_rviz:=true)"
 
 # 見回して地図を作る(開発機でslam_toolboxとnav_mapを動かす)。スマホの地図のタブで見回し・保存する。
-# 保存先はdata/nav/maps/<MAP_NAME>/(元の地図・壁に合わせた角度・最後の位置・進入禁止の長方形・行き先)。
+# 保存先はdata/nav/maps/<MAP_NAME>/(元の地図・壁に合わせた角度・最後の位置・進入禁止の長方形・行き先・AprilTagの位置・
+# slam_toolboxのポーズグラフ)。ポーズグラフがある名前で始めると、前の地図のどこにいるかをAprilTag(見えなければスキャン)で決めて
+# 続きから作る。作り直す時は別のMAP_NAMEにする。
 MAP_NAME ?= home2
 nav-map:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation mapping.launch.py map_name:=$(MAP_NAME)"

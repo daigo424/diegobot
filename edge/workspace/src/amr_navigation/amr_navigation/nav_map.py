@@ -2,6 +2,7 @@
 
 mode=mappingではslam_toolboxの/mapを壁の向きにそろえて~/mapへ出し、見回し・保存を受け付ける。
 mode=navigationでは保存した地図をそろえた向きで/mapへ出し、禁止マスクとAMCLの初期位置を出す。
+壁に貼ったAprilTag(tag36h11)が頭部カメラに映れば、その地図上の位置を保存し、走る時はそこから自分の位置を決める。
 """
 import json
 import math
@@ -12,14 +13,16 @@ import time
 import cv2
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist, Vector3
+from geometry_msgs.msg import Pose2D, PoseStamped, PoseWithCovarianceStamped, Twist, Vector3
 from nav2_msgs.msg import CostmapFilterInfo
 from nav_msgs.msg import OccupancyGrid, Odometry
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import CameraInfo, CompressedImage, LaserScan
+from slam_toolbox.srv import DeserializePoseGraph, SerializePoseGraph
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from rclpy.duration import Duration
 from rclpy.time import Time
 from std_msgs.msg import Float64, String
 from std_srvs.srv import Trigger
@@ -81,6 +84,51 @@ def match_scan(grid, resolution, origin, points, candidates, yaws, sigma=0.05):
     return best[1], best[2], best[3], best[0]
 
 
+def compose(a, b):
+    """2次元の姿勢(x, y, yaw)の合成a∘b。"""
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2]
+
+
+def inverse(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return -c * a[0] - s * a[1], s * a[0] - c * a[1], -a[2]
+
+
+def angle_diff(a, b):
+    return math.atan2(math.sin(a - b), math.cos(a - b))
+
+
+def tag_pose_2d(rvec, tvec, cam_to_base):
+    """カメラ座標のタグの姿勢を、base_frameから見た床の上の(x, y, yaw)にする。yawはタグの面から手前へ出る向き。"""
+    r, _ = cv2.Rodrigues(rvec)
+    cam_r, cam_t = cam_to_base
+    center = cam_r @ tvec.reshape(3) + cam_t
+    normal = cam_r @ r[:, 2]
+    return float(center[0]), float(center[1]), math.atan2(normal[1], normal[0])
+
+
+def solve_tag(square, corners, k, d, max_error=2.0):
+    """タグの4隅からカメラ座標の(rvec, tvec)。面がカメラを向き、写し直した隅のずれがmax_error[px]以内の時だけ返す。"""
+    # このOpenCVのSOLVEPNP_IPPE_SQUAREは斜めのタグで大きく外れるため、ITERATIVEを使う。
+    ok, rvec, tvec = cv2.solvePnP(square, corners, k, d, flags=cv2.SOLVEPNP_ITERATIVE)
+    if not ok:
+        return None
+    projected, _ = cv2.projectPoints(square, rvec, tvec, k, d)
+    if np.max(np.linalg.norm(projected.reshape(4, 2) - corners, axis=1)) > max_error:
+        return None
+    if cv2.Rodrigues(rvec)[0][2, 2] >= 0:
+        return None
+    return rvec, tvec
+
+
+def quat_matrix(q):
+    x, y, z, w = q.x, q.y, q.z, q.w
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
 def rotate_grid(grid, resolution, origin, theta):
     """世界座標で-thetaだけ回した地図の(格子, 原点)。thetaだけ傾いた壁が縦横にそろう。"""
     h, w = grid.shape
@@ -108,6 +156,21 @@ class NavMap(Node):
         self.base_frame = p('base_frame', 'base_footprint')
         self.turn_speed = p('turn_speed', 0.4)
         self.pose_period = p('pose_period', 0.2)
+        # 印刷したタグの黒い四角の一辺[m]。
+        self.tag_size = p('tag_size', 0.15)
+        self.tag_period = p('tag_period', 0.5)
+        self.tag_max_distance = p('tag_max_distance', 3.0)
+        self.tag_wait = p('tag_wait', 8.0)
+        # 止まっている時、タグから出した位置と今の位置がこれ以上ずれていたら、運ばれたとみなして位置を直す。
+        self.relocalize_distance = p('relocalize_distance', 0.3)
+        self.relocalize_angle = math.radians(p('relocalize_angle_deg', 15.0))
+        self.saved_tags = {}
+        self.seen_tags = {}
+        self.tag_log = {}
+        self.cam_info = None
+        self.last_tag_time = 0.0
+        self.moving_since = time.time()
+        self.started = time.time()
         self.raw = None
         self.auto_angle = 0.0
         self.manual_angle = 0.0
@@ -131,27 +194,40 @@ class NavMap(Node):
         self.create_subscription(Odometry, '/odometry/filtered', self.on_odom, 10, callback_group=group)
         self.create_service(Trigger, '~/reset_angle', self.on_reset_angle)
         self.create_timer(self.pose_period, self.publish_pose)
+        self.scan = None
+        self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
+        self.create_subscription(CameraInfo, p('tag_info_topic', '/head_camera/color/camera_info'),
+                                 lambda m: setattr(self, 'cam_info', m), 1)
+        self.create_subscription(CompressedImage, p('tag_image_topic', '/head_camera/color/image_raw/compressed'),
+                                 self.on_image, qos_profile_sensor_data, callback_group=group)
+        self.aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
+        self.aruco_params = cv2.aruco.DetectorParameters_create()
 
         if self.mode == 'mapping':
             self.create_subscription(OccupancyGrid, '/map', self.on_slam_map, LATCHED)
             self.create_service(Trigger, '~/look_around', self.on_look_around, callback_group=group)
-            self.create_service(Trigger, '~/save', self.on_save)
+            self.create_service(Trigger, '~/save', self.on_save, callback_group=group)
+            self.serialize_client = self.create_client(SerializePoseGraph, '/slam_toolbox/serialize_map',
+                                                       callback_group=group)
+            self.deserialize_client = self.create_client(DeserializePoseGraph, '/slam_toolbox/deserialize_map',
+                                                         callback_group=group)
             self.load_zones()
             self.zones_pub.publish(String(data=json.dumps(self.zones, ensure_ascii=False)))
+            if os.path.exists(self.posegraph() + '.posegraph'):
+                threading.Thread(target=self.continue_map, daemon=True).start()
         else:
             self.nav_map_pub = self.create_publisher(OccupancyGrid, '/map', LATCHED)
             self.mask_pub = self.create_publisher(OccupancyGrid, '/keepout_filter_mask', LATCHED)
             self.info_pub = self.create_publisher(CostmapFilterInfo, '/costmap_filter_info', LATCHED)
             self.initial_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
             self.create_subscription(PoseWithCovarianceStamped, '/amcl_pose', self.on_amcl_pose, 10)
-            self.create_subscription(LaserScan, '/scan', self.on_scan, qos_profile_sensor_data)
             self.create_service(Trigger, '~/localize', self.on_localize, callback_group=group)
-            self.scan = None
             self.localized = False
             self.sent_initial = False
             self.load()
             self.create_timer(1.0, self.send_initial_pose)
             self.create_timer(2.0, self.save_pose)
+            self.create_timer(1.0, self.relocalize_if_carried, callback_group=group)
 
     # --- 地図 ---
 
@@ -236,6 +312,9 @@ class NavMap(Node):
 
     def on_odom(self, msg):
         self.yaw = yaw_of(msg.pose.pose.orientation)
+        v = msg.twist.twist
+        if abs(v.linear.x) > 0.01 or abs(v.angular.z) > 0.02:
+            self.moving_since = time.time()
 
     def turn(self, angle):
         """odomの向きでangleだけその場で回る。"""
@@ -276,11 +355,29 @@ class NavMap(Node):
             os.makedirs(self.dir, exist_ok=True)
             grid, resolution, origin = self.raw
             np.savez_compressed(os.path.join(self.dir, 'raw.npz'), grid=grid, resolution=resolution, origin=origin)
+            self.update_saved_tags()
             self.write_meta()
             if not os.path.exists(os.path.join(self.dir, 'zones.json')):
                 self.write_zones()
-        response.success, response.message = True, f'saved to {self.dir}'
+        # 次に同じ名前で地図を作る時に続きから始められるよう、slam_toolboxの中身(ポーズグラフ)も保存する。
+        future = self.serialize_client.call_async(SerializePoseGraph.Request(filename=self.posegraph()))
+        done = self.wait(future, 30.0)
+        if done is None or done.result != 0:
+            response.success = False
+            response.message = f'saved the map to {self.dir}, but slam_toolbox did not save its pose graph'
+            return response
+        tags = ', '.join(str(i) for i in sorted(self.saved_tags)) or 'none'
+        response.success, response.message = True, f'saved to {self.dir} (AprilTags: {tags})'
         return response
+
+    def posegraph(self):
+        return os.path.join(self.dir, 'slam')
+
+    @staticmethod
+    def wait(future, timeout):
+        event = threading.Event()
+        future.add_done_callback(lambda _: event.set())
+        return future.result() if event.wait(timeout) else None
 
     def keep_meta(self):
         """地図作りの間の角度は、保存した地図とは別の地図のものなので、保存するまで書かない。"""
@@ -297,7 +394,7 @@ class NavMap(Node):
         if not os.path.isdir(self.dir):
             return
         meta = {'auto_angle_deg': math.degrees(self.auto_angle), 'manual_angle_deg': math.degrees(self.manual_angle),
-                'last_pose': self.last_pose}
+                'last_pose': self.last_pose, 'tags': {str(k): list(v) for k, v in self.saved_tags.items()}}
         self.write_json('meta.json', meta)
 
     def write_json(self, name, data):
@@ -312,8 +409,7 @@ class NavMap(Node):
             self.get_logger().error(f'no saved map at {path}; make the map first')
             return
         d = np.load(path)
-        with open(os.path.join(self.dir, 'meta.json')) as f:
-            meta = json.load(f)
+        meta = self.read_meta()
         with self.lock:
             self.raw = (d['grid'], float(d['resolution']), d['origin'])
             self.auto_angle = math.radians(meta['auto_angle_deg'])
@@ -323,7 +419,14 @@ class NavMap(Node):
             self.publish_aligned()
         self.zones_pub.publish(String(data=json.dumps(self.zones, ensure_ascii=False)))
         self.get_logger().info(f'loaded {self.dir}: {len(self.zones["zones"])} keep-out zone(s), '
-                               f'{len(self.zones["goals"])} goal(s), angle {math.degrees(self.angle()):.1f} deg')
+                               f'{len(self.zones["goals"])} goal(s), {len(self.saved_tags)} AprilTag(s), '
+                               f'angle {math.degrees(self.angle()):.1f} deg')
+
+    def read_meta(self):
+        with open(os.path.join(self.dir, 'meta.json')) as f:
+            meta = json.load(f)
+        self.saved_tags = {int(k): tuple(v) for k, v in meta.get('tags', {}).items()}
+        return meta
 
     def save_pose(self):
         if self.localized and self.last_pose is not None:
@@ -393,32 +496,44 @@ class NavMap(Node):
         pts = pts @ rot(yaw_of(t.rotation)).T + [t.translation.x, t.translation.y]
         return pts[np.linspace(0, len(pts) - 1, min(len(pts), 180)).astype(int)] if len(pts) else None
 
-    def localize(self):
-        """地図の空いている所と向きを全部試してスキャンが壁に一番重なる所を探し、近くを細かく詰める。
-        起動した時の位置が分からない・ずれている(手で動かした等)ときのため。"""
+    def localize(self, layers=None, seed=None):
+        """スキャンが壁に一番重なる所を探す。seed(タグから出した位置)があればその近くだけ、無ければ地図の空いている所と
+        向きを全部試してから近くを細かく詰める。"""
         points = self.scan_points()
-        if points is None or self.aligned is None:
+        layers = layers or self.aligned
+        if points is None or layers is None:
             return None
-        grid, resolution, origin = self.aligned
-        rows, cols = np.nonzero(grid == 0)
-        keep = (rows % 2 == 0) & (cols % 2 == 0)
-        candidates = np.stack([origin[0] + (cols[keep] + 0.5) * resolution,
-                               origin[1] + (rows[keep] + 0.5) * resolution], axis=1)
-        x, y, yaw, _ = match_scan(grid, resolution, origin, points, candidates, np.radians(np.arange(0, 360, 2)))
-        dx, dy = np.meshgrid(np.arange(-0.1, 0.101, 0.02), np.arange(-0.1, 0.101, 0.02))
+        grid, resolution, origin = layers
+        if seed is None:
+            rows, cols = np.nonzero(grid == 0)
+            keep = (rows % 2 == 0) & (cols % 2 == 0)
+            candidates = np.stack([origin[0] + (cols[keep] + 0.5) * resolution,
+                                   origin[1] + (rows[keep] + 0.5) * resolution], axis=1)
+            x, y, yaw, _ = match_scan(grid, resolution, origin, points, candidates, np.radians(np.arange(0, 360, 2)))
+            reach, turn = 0.1, 3
+        else:
+            (x, y, yaw), reach, turn = seed, 0.2, 6
+        steps = np.arange(-reach, reach + 0.001, 0.02)
+        dx, dy = np.meshgrid(steps, steps)
         near = np.stack([x + dx.ravel(), y + dy.ravel()], axis=1)
-        return match_scan(grid, resolution, origin, points, near, yaw + np.radians(np.arange(-3, 3.01, 0.5)))
+        return match_scan(grid, resolution, origin, points, near, yaw + np.radians(np.arange(-turn, turn + 0.01, 0.5)))
+
+    def find_pose(self, layers=None, raw_frame=False):
+        """見えているタグがあればそこから、無ければスキャンだけで(x, y, yaw, 重なり, 'tag'|'scan')を返す。"""
+        seed = self.pose_from_tag(raw_frame)
+        found = self.localize(layers, seed)
+        return None if found is None else (*found, 'tag' if seed else 'scan')
 
     def on_localize(self, _, response):
-        found = self.localize()
+        found = self.find_pose()
         if found is None:
             response.success, response.message = False, 'no scan or no map'
             return response
-        x, y, yaw, score = found
+        x, y, yaw, score, source = found
         self.last_pose = (x, y, yaw)
         self.publish_initial(x, y, yaw)
         response.success = True
-        response.message = f'at ({x:.2f}, {y:.2f}) facing {math.degrees(yaw):.0f} deg, match {score:.2f}'
+        response.message = f'at ({x:.2f}, {y:.2f}) facing {math.degrees(yaw):.0f} deg, match {score:.2f}, by {source}'
         self.get_logger().info(f'localized {response.message}')
         return response
 
@@ -430,12 +545,15 @@ class NavMap(Node):
             self.localized = True
             return
         if not self.sent_initial:
-            found = self.localize()
+            # 地図にタグがあれば、映るまで少し待つ(スキャンだけより確か)。
+            if self.saved_tags and self.pose_from_tag() is None and time.time() - self.started < self.tag_wait:
+                return
+            found = self.find_pose()
             if found is None:
                 return
             self.last_pose = found[:3]
             self.get_logger().info(f'localized at ({found[0]:.2f}, {found[1]:.2f}) facing '
-                                   f'{math.degrees(found[2]):.0f} deg, match {found[3]:.2f}')
+                                   f'{math.degrees(found[2]):.0f} deg, match {found[3]:.2f}, by {found[4]}')
         self.sent_initial = True
         self.publish_initial(*self.last_pose)
 
@@ -448,6 +566,122 @@ class NavMap(Node):
         msg.pose.covariance[0] = msg.pose.covariance[7] = 0.1 ** 2
         msg.pose.covariance[35] = math.radians(10) ** 2
         self.initial_pub.publish(msg)
+
+    # --- AprilTag ---
+
+    def on_image(self, msg):
+        now = time.time()
+        if self.cam_info is None or now - self.last_tag_time < self.tag_period:
+            return
+        self.last_tag_time = now
+        image = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_GRAYSCALE)
+        if image is None:
+            return
+        corners, ids, _ = cv2.aruco.detectMarkers(image, self.aruco_dict, parameters=self.aruco_params)
+        if ids is None:
+            return
+        stamp = Time.from_msg(msg.header.stamp)
+        try:
+            t = self.tf_buffer.lookup_transform(self.base_frame, msg.header.frame_id, stamp,
+                                                timeout=Duration(seconds=0.2)).transform
+        except TransformException:
+            return
+        cam_to_base = (quat_matrix(t.rotation), np.array([t.translation.x, t.translation.y, t.translation.z]))
+        try:
+            m = self.tf_buffer.lookup_transform(self.map_frame, self.base_frame, stamp).transform
+            base_in_map = (m.translation.x, m.translation.y, yaw_of(m.rotation))
+        except TransformException:
+            base_in_map = None
+        k = np.array(self.cam_info.k).reshape(3, 3)
+        d = np.array(self.cam_info.d)
+        s = self.tag_size / 2
+        square = np.array([[-s, s, 0], [s, s, 0], [s, -s, 0], [-s, -s, 0]], dtype=np.float64)
+        for c, tag_id in zip(corners, ids.ravel()):
+            found = solve_tag(square, c.reshape(4, 2).astype(np.float64), k, d)
+            if found is None or np.linalg.norm(found[1]) > self.tag_max_distance:
+                continue
+            rvec, tvec = found
+            in_base = tag_pose_2d(rvec, tvec, cam_to_base)
+            self.seen_tags[int(tag_id)] = (now, in_base)
+            if self.mode == 'mapping' and base_in_map is not None:
+                log = self.tag_log.setdefault(int(tag_id), [])
+                log.append(compose(base_in_map, in_base))
+                del log[:-50]
+
+    def update_saved_tags(self):
+        """地図作りの間に見たタグの位置(slam_toolboxの地図の座標)の中央値を、保存するタグにする。"""
+        for tag_id, log in self.tag_log.items():
+            a = np.array(log)
+            yaw = math.atan2(np.median(np.sin(a[:, 2])), np.median(np.cos(a[:, 2])))
+            self.saved_tags[tag_id] = (float(np.median(a[:, 0])), float(np.median(a[:, 1])), yaw)
+
+    def pose_from_tag(self, raw_frame=False, max_age=2.0):
+        """最近見えた、地図にあるタグから出したロボットの位置。raw_frameならslam_toolboxの地図の座標、でなければ
+        そろえた地図の座標。"""
+        now = time.time()
+        for tag_id, (seen, in_base) in sorted(self.seen_tags.items(), key=lambda kv: -kv[1][0]):
+            if now - seen > max_age or tag_id not in self.saved_tags:
+                continue
+            x, y, yaw = self.saved_tags[tag_id]
+            if not raw_frame:
+                (x, y), yaw = rot(-self.angle()) @ np.array([x, y]), yaw - self.angle()
+            return compose((float(x), float(y), yaw), inverse(in_base))
+        return None
+
+    def relocalize_if_carried(self):
+        """止まっている時に、タグから出した位置と今の位置が大きくずれていれば(手で運ばれた等)、位置を直す。"""
+        if not self.localized or time.time() - self.moving_since < 2.0:
+            return
+        tag = self.pose_from_tag(max_age=1.0)
+        now = self.robot_pose()
+        if tag is None or now is None:
+            return
+        if math.hypot(tag[0] - now[0], tag[1] - now[1]) < self.relocalize_distance and \
+                abs(angle_diff(tag[2], now[2])) < self.relocalize_angle:
+            return
+        found = self.localize(seed=tag)
+        if found is None:
+            return
+        x, y, yaw, score = found
+        self.get_logger().warn(f'AprilTag says ({x:.2f}, {y:.2f}, {math.degrees(yaw):.0f} deg) but AMCL says '
+                               f'({now[0]:.2f}, {now[1]:.2f}, {math.degrees(now[2]):.0f} deg); relocalizing '
+                               f'(match {score:.2f})')
+        self.last_pose = (x, y, yaw)
+        self.publish_initial(x, y, yaw)
+        self.moving_since = time.time()
+
+    def continue_map(self):
+        """前に保存した地図の続きから作る。前の地図の上のどこにいるかをタグ(無ければスキャン)で決め、slam_toolboxに
+        保存したポーズグラフをその位置から読み込ませる。"""
+        meta = self.read_meta()
+        self.manual_angle = math.radians(meta.get('manual_angle_deg', 0.0))
+        d = np.load(os.path.join(self.dir, 'raw.npz'))
+        old = (d['grid'], float(d['resolution']), d['origin'])
+        if not self.deserialize_client.wait_for_service(timeout_sec=30.0):
+            self.get_logger().error('slam_toolbox is not up; starting a new map instead of continuing')
+            return
+        found = None
+        for _ in range(int(self.tag_wait / 0.5)):
+            time.sleep(0.5)
+            if self.saved_tags and self.pose_from_tag(raw_frame=True) is None:
+                continue
+            found = self.find_pose(old, raw_frame=True)
+            if found is not None:
+                break
+        if found is None:
+            found = self.find_pose(old, raw_frame=True)
+        if found is None:
+            self.get_logger().error('no scan; starting a new map instead of continuing')
+            return
+        x, y, yaw, score, source = found
+        req = DeserializePoseGraph.Request(filename=self.posegraph(), match_type=DeserializePoseGraph.Request.START_AT_GIVEN_POSE,
+                                           initial_pose=Pose2D(x=float(x), y=float(y), theta=float(yaw)))
+        res = self.wait(self.deserialize_client.call_async(req), 60.0)
+        if res is None:
+            self.get_logger().error('slam_toolbox did not load the saved map')
+            return
+        self.get_logger().info(f'continuing {self.dir} from ({x:.2f}, {y:.2f}) facing {math.degrees(yaw):.0f} deg, '
+                               f'match {score:.2f}, by {source}')
 
 
 def main():
