@@ -7,7 +7,7 @@ A self-built differential-drive AMR (autonomous mobile robot). ROS 2 Jazzy + mic
 
 The long-term goal is to build something like a TurtleBot3 Waffle.
 
-See [doc/wiring.md](doc/wiring.md) for hardware details.
+See [doc/wiring.md](doc/wiring.md) for hardware details, the [power schematic (KiCad, PDF)](doc/schematic.pdf), and the [wiring diagrams (WireViz)](doc/wiring/).
 
 | Find objects with YOLOE-26 |
 | - |

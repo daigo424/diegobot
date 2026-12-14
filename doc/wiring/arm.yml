@@ -1,0 +1,113 @@
+metadata:
+  title: 'diegobot wiring: power B and arm / head servos'
+options:
+  fontname: Noto Sans CJK JP
+connectors:
+  CELLS_B:
+    type: 'Power B: 18650 x3 holder (3S)'
+    subtype: 11.1V nominal / 12.6V full
+    pinlabels: [0V, 4.2V, 8.4V, 12.6V]
+    notes: 'Cells: KEEPPOWER IMR 18650 NH1835 3500mAh, unprotected'
+  BMS_B:
+    type: 3S 40A BMS
+    pinlabels: [0V, 4.2V, 8.4V, 12.6V, '-', +]
+  F2:
+    type: Fuse 5A
+    pinlabels: [IN, OUT]
+  SW2:
+    type: Power switch
+    pinlabels: [IN, OUT]
+  SERVO_DRV:
+    type: Waveshare serial bus servo driver board
+    pinlabels: [DC+, DC-, PORT 1 GND, PORT 1 V+, PORT 1 DATA, PORT 2 GND, PORT 2 V+, PORT 2 DATA]
+    notes: 'DC+ input: Schottky 45V 10A in series after the switch, then TVS P4KE15A and 220uF 25V to GND. USB: see power.svg. Port 1 / 2 for wrist / head is a best guess'
+  S1: &sts
+    type: Feetech STS3215 (12V)
+    subtype: ID 1 shoulder_pan
+    pinlabels: [GND, V+, DATA]
+  S2:
+    <<: *sts
+    subtype: ID 2 shoulder_lift
+  S3:
+    <<: *sts
+    subtype: ID 3 elbow_flex
+  S4:
+    <<: *sts
+    subtype: ID 4 wrist_flex
+  S5:
+    <<: *sts
+    subtype: ID 5 wrist_roll
+  S6:
+    <<: *sts
+    subtype: ID 6 gripper
+  S11:
+    <<: *sts
+    subtype: ID 11 head pan
+  S12:
+    <<: *sts
+    subtype: ID 12 head tilt
+cables:
+  W_CELL:
+    wirecount: 4
+    wirelabels: [0V, 4.2V, 8.4V, 12.6V]
+  W_BATT:
+    wirecount: 2
+    colors: [RD, BK]
+  W_SW:
+    wirecount: 1
+    colors: [RD]
+  W_PWR:
+    wirecount: 1
+    colors: [RD]
+  B1: &bus
+    wirecount: 3
+    colors: [BK, RD, WH]
+    wirelabels: [GND, V+, DATA]
+  B2: *bus
+  B3: *bus
+  B4: *bus
+  B5: *bus
+  B6: *bus
+  B11: *bus
+  B12: *bus
+connections:
+- - CELLS_B: [1-4]
+  - W_CELL: [1-4]
+  - BMS_B: [1-4]
+- - BMS_B: [+]
+  - W_BATT: [1]
+  - F2: [IN]
+- - BMS_B: ['-']
+  - W_BATT: [2]
+  - SERVO_DRV: [DC-]
+- - F2: [OUT]
+  - W_SW: [1]
+  - SW2: [IN]
+- - SW2: [OUT]
+  - W_PWR: [1]
+  - SERVO_DRV: [DC+]
+
+- - SERVO_DRV: [3-5]
+  - B1: [1-3]
+  - S1: [1-3]
+- - S1: [1-3]
+  - B2: [1-3]
+  - S2: [1-3]
+- - S2: [1-3]
+  - B3: [1-3]
+  - S3: [1-3]
+- - S3: [1-3]
+  - B4: [1-3]
+  - S4: [1-3]
+- - S4: [1-3]
+  - B5: [1-3]
+  - S5: [1-3]
+- - S5: [1-3]
+  - B6: [1-3]
+  - S6: [1-3]
+- - SERVO_DRV: [6-8]
+  - B11: [1-3]
+  - S11: [1-3]
+- - S11: [1-3]
+  - B12: [1-3]
+  - S12: [1-3]

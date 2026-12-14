@@ -1,0 +1,182 @@
+metadata:
+  title: 'diegobot wiring: chassis'
+options:
+  fontname: Noto Sans CJK JP
+connectors:
+  ESP32:
+    type: ESP32 board (WROOM-32)
+    pinlabels:
+    - 3V3
+    - GND
+    - GPIO13
+    - GPIO14
+    - GPIO12
+    - GPIO25
+    - GPIO27
+    - GPIO26
+    - GPIO18
+    - GPIO19
+    - GPIO16
+    - GPIO17
+    - GPIO21
+    - GPIO22
+    notes: powered over USB-C from the Raspberry Pi
+  TB6612:
+    type: TB6612FNG board
+    pinlabels:
+    - VM
+    - VCC
+    - STBY
+    - GND
+    - PWMA
+    - AIN1
+    - AIN2
+    - PWMB
+    - BIN1
+    - BIN2
+    - AO1
+    - AO2
+    - BO1
+    - BO2
+    notes: 'VM: 12V after the fuse and switch (see power.svg). STBY tied to VCC. 0.1uF 50V ceramic capacitor across AO1-AO2 and across BO1-BO2 (noise)'
+  IMU:
+    type: GY-521 (MPU6050)
+    pinlabels:
+    - VCC
+    - GND
+    - SCL
+    - SDA
+    notes: AD0 low on the board, address 0x68
+  M_L:
+    type: JGB37-520 left
+    subtype: with encoder
+    pinlabels:
+    - M+
+    - M-
+    - ENC A
+    - ENC B
+    - ENC VCC
+    - ENC GND
+  M_R:
+    type: JGB37-520 right
+    subtype: with encoder
+    pinlabels:
+    - M+
+    - M-
+    - ENC A
+    - ENC B
+    - ENC VCC
+    - ENC GND
+cables:
+  W_DRV:
+    wirecount: 9
+    colors: [BU, BU, BK, BN, OG, VT, BN, OG, VT]
+    wirelabels:
+    - 3V3
+    - 3V3
+    - GND
+    - PWMA
+    - AIN1
+    - AIN2
+    - PWMB
+    - BIN1
+    - BIN2
+  W_IMU:
+    wirecount: 4
+    colors: [BU, BK, GY, VT]
+    notes: SDA is dark purple
+  W_ML:
+    wirecount: 6
+    colors:
+    - RD
+    - WH
+    - YE
+    - GN
+    - BU
+    - BK
+  W_MR:
+    wirecount: 6
+    colors:
+    - RD
+    - WH
+    - YE
+    - GN
+    - BU
+    - BK
+connections:
+- - ESP32:
+    - 3V3
+    - 3V3
+    - GND
+    - GPIO13
+    - GPIO14
+    - GPIO12
+    - GPIO25
+    - GPIO27
+    - GPIO26
+  - W_DRV:
+    - 1-9
+  - TB6612:
+    - VCC
+    - STBY
+    - GND
+    - PWMA
+    - AIN1
+    - AIN2
+    - PWMB
+    - BIN1
+    - BIN2
+- - ESP32:
+    - 3V3
+    - GND
+    - GPIO22
+    - GPIO21
+  - W_IMU:
+    - 1-4
+  - IMU:
+    - VCC
+    - GND
+    - SCL
+    - SDA
+- - TB6612:
+    - AO1
+    - AO2
+  - W_ML:
+    - 1
+    - 2
+  - M_L:
+    - M+
+    - M-
+- - ESP32:
+    - GPIO18
+    - GPIO19
+    - 3V3
+    - GND
+  - W_ML:
+    - 3-6
+  - M_L:
+    - ENC A
+    - ENC B
+    - ENC VCC
+    - ENC GND
+- - TB6612:
+    - BO1
+    - BO2
+  - W_MR:
+    - 1
+    - 2
+  - M_R:
+    - M+
+    - M-
+- - ESP32:
+    - GPIO16
+    - GPIO17
+    - 3V3
+    - GND
+  - W_MR:
+    - 3-6
+  - M_R:
+    - ENC A
+    - ENC B
+    - ENC VCC
+    - ENC GND

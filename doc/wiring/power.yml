@@ -1,0 +1,185 @@
+metadata:
+  title: 'diegobot wiring: power A and USB'
+options:
+  fontname: Noto Sans CJK JP
+connectors:
+  CELLS_A:
+    type: 'Power A: 18650 x3 in series (3S)'
+    subtype: 11.1V nominal / 12.6V full
+    pinlabels: [0V, 4.2V, 8.4V, 12.6V]
+    notes: 'Cells: KEEPPOWER IMR 18650 NH1835 3500mAh, unprotected (the BMS protects the pack). 0V is the bottom of the stack, 4.2V / 8.4V the taps between cells, 12.6V the top'
+  BMS_A:
+    type: 3S 40A BMS
+    pinlabels: [0V, 4.2V, 8.4V, 12.6V, '-', +]
+  F1:
+    type: Fuse 10A
+    pinlabels: [IN, OUT]
+  SW1:
+    type: Power switch (SPST, with LED)
+    pinlabels: [IN, OUT]
+    notes: LED wiring not drawn
+  V12:
+    style: simple
+    type: 12V split
+  GND:
+    style: simple
+    type: GND (common)
+  DCDC_A:
+    type: DC/DC-A 12V to 5.3V
+    subtype: 'for Raspberry Pi (OKL-T/6-W12N-C adjustable, 6A max)'
+    pinlabels: [IN+, IN-, OUT+, OUT-]
+    notes: 'IN: TVS P4KE15A, 220uF 25V. OUT: TVS P4KE6.8A, 220uF 10V'
+  DCDC_B:
+    type: DC/DC-B 12V to 5V
+    subtype: for USB hub
+    notes: 'IN: TVS P4KE15A, 220uF 25V. OUT: TVS P4KE6.8A, 470uF 16V'
+    pinlabels: [IN+, IN-, OUT+, OUT-]
+  PI:
+    type: Raspberry Pi 4B
+    pinlabels: [USB-C 5V, USB-C GND, USB 3.0 A, USB 3.0 B, USB 2.0 A, USB 2.0 B]
+  FLASH:
+    type: USB flash drive (OS)
+    pinlabels: [USB]
+  HUB:
+    type: Raspberry Pi USB 3 Hub (SC1636), self-powered
+    subtype: 4x USB 3 Type-A, USB-C power in
+    pinlabels: [USB-C 5V, USB-C GND, USB up, USB 3 1, USB 3 2, USB 3 3, USB 3 4]
+    notes: 'Upstream is a captive USB-A cable, plugged into a Pi USB 2.0 port. Port order not tracked'
+  ESP32:
+    type: ESP32 board (WROOM-32, CH340)
+    pinlabels: [USB-C]
+    notes: 'other pins: see chassis.svg'
+  TB6612:
+    type: TB6612FNG board
+    pinlabels: [VM, GND]
+    notes: 'C 330uF 25V between VM and GND. Logic side: see chassis.svg'
+  GEMINI:
+    type: Orbbec Gemini 335L (head RGB-D camera)
+    pinlabels: [USB-C]
+  HP60C:
+    type: Nuwa-HP60C (wrist RGB-D camera)
+    pinlabels: [USB]
+  LIDAR_FR:
+    type: YDLIDAR T-mini Plus front right
+    subtype: CP2102 adapter
+    pinlabels: [USB]
+  LIDAR_RL:
+    type: YDLIDAR T-mini Plus rear left
+    subtype: CP2102 adapter
+    pinlabels: [USB]
+  SERVO_DRV:
+    type: Waveshare serial bus servo driver board
+    pinlabels: [USB]
+    notes: 'power B and servo ports: see arm.svg'
+cables:
+  W_CELL:
+    wirecount: 4
+    wirelabels: [0V, 4.2V, 8.4V, 12.6V]
+  W_BATT:
+    wirecount: 2
+    colors: [RD, BK]
+  W_SW:
+    wirecount: 1
+    colors: [RD]
+  W_12V:
+    wirecount: 1
+    colors: [RD]
+  W_SPLIT:
+    wirecount: 3
+    colors: [RD, RD, RD]
+    wirelabels: [to DC/DC-A, to DC/DC-B, to TB6612 VM]
+  W_GND:
+    wirecount: 3
+    colors: [BK, BK, BK]
+    wirelabels: [to DC/DC-A, to DC/DC-B, to TB6612 GND]
+  W_PI_PWR:
+    wirecount: 2
+    colors: [RD, BK]
+    type: USB-C power
+    notes: USB-C plug adapter with a 2-pin screw terminal
+  W_HUB_PWR:
+    wirecount: 2
+    type: USB-C power
+    colors: [RD, BK]
+  USB_FLASH: &usb
+    category: bundle
+    wirecount: 1
+    type: USB
+  USB_GEMINI:
+    category: bundle
+    wirecount: 1
+    type: USB 3.0 A - C
+  USB_ESP:
+    category: bundle
+    wirecount: 1
+    type: USB A - C
+    notes: micro-ROS serial, also powers the ESP32
+  USB_HUB: *usb
+  USB_CAM: *usb
+  USB_LFR: *usb
+  USB_LRL: *usb
+  USB_ARM: *usb
+connections:
+- - CELLS_A: [1-4]
+  - W_CELL: [1-4]
+  - BMS_A: [1-4]
+- - BMS_A: [+]
+  - W_BATT: [1]
+  - F1: [1]
+- - BMS_A: ['-']
+  - W_BATT: [2]
+  - GND
+- - F1: [2]
+  - W_SW: [1]
+  - SW1: [1]
+- - SW1: [2]
+  - W_12V: [1]
+  - V12
+- - V12
+  - W_SPLIT: [1]
+  - DCDC_A: [IN+]
+- - V12
+  - W_SPLIT: [2]
+  - DCDC_B: [IN+]
+- - V12
+  - W_SPLIT: [3]
+  - TB6612: [VM]
+- - GND
+  - W_GND: [1]
+  - DCDC_A: [IN-]
+- - GND
+  - W_GND: [2]
+  - DCDC_B: [IN-]
+- - GND
+  - W_GND: [3]
+  - TB6612: [GND]
+- - DCDC_A: [3, 4]
+  - W_PI_PWR: [1, 2]
+  - PI: [1, 2]
+- - DCDC_B: [3, 4]
+  - W_HUB_PWR: [1, 2]
+  - HUB: [1, 2]
+- - PI: [3]
+  - USB_FLASH: [1]
+  - FLASH: [1]
+- - PI: [4]
+  - USB_GEMINI: [1]
+  - GEMINI: [1]
+- - PI: [5]
+  - USB_HUB: [1]
+  - HUB: [3]
+- - PI: [6]
+  - USB_ESP: [1]
+  - ESP32: [1]
+- - HUB: [4]
+  - USB_LFR: [1]
+  - LIDAR_FR: [1]
+- - HUB: [5]
+  - USB_LRL: [1]
+  - LIDAR_RL: [1]
+- - HUB: [6]
+  - USB_ARM: [1]
+  - SERVO_DRV: [1]
+- - HUB: [7]
+  - USB_CAM: [1]
+  - HP60C: [1]
