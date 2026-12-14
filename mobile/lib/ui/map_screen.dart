@@ -50,6 +50,48 @@ class GridMap {
       Offset(originX + pixel.dx * resolution, originY + (height - pixel.dy) * resolution);
 }
 
+/// 地図にある AprilTag。yawはタグの表の向き。
+class TagMark {
+  TagMark(this.id, this.x, this.y, this.yaw);
+
+  final int id;
+  final double x, y, yaw;
+}
+
+List<TagMark> decodeTags(Map<String, dynamic> msg) {
+  final data = jsonDecode(msg['data'] as String) as List;
+  return data
+      .map((t) => TagMark(t['id'] as int, (t['x'] as num).toDouble(), (t['y'] as num).toDouble(),
+          (t['yaw'] as num).toDouble()))
+      .toList();
+}
+
+/// 地図のノードが位置を決めた・直した時の知らせを、利用者に見せる文にする。
+void showLocalizeNotice(BuildContext context, Map<String, dynamic> msg) {
+  final data = jsonDecode(msg['data'] as String) as Map<String, dynamic>;
+  final byTag = data['by'] == 'tag';
+  final how = byTag ? 'AprilTag' : 'スキャン';
+  final text = switch (data['kind']) {
+    'localized' => '$howで位置を決めました',
+    'relocalized' => 'AprilTagで位置を直しました',
+    'continued' => '$howで位置を決め、保存した地図の続きから作ります',
+    'rewound' => '位置のずれにAprilTagで気づいたので、最後に保存した地図に戻しました',
+    _ => null,
+  };
+  if (text == null) return;
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(
+      content: Row(children: [
+        Icon(byTag ? Icons.qr_code_2 : Icons.radar, color: Colors.white),
+        const SizedBox(width: 8),
+        Expanded(child: Text(text)),
+      ]),
+      backgroundColor: Colors.deepPurple,
+      duration: const Duration(seconds: 5),
+    ));
+}
+
 /// OccupancyGridのメッセージを画像にする(格子の0行目は一番下なので、画像の下の行へ置く)。
 Future<GridMap?> decodeGridMap(Map<String, dynamic> msg) async {
   final info = msg['info'] as Map<String, dynamic>;
@@ -98,6 +140,11 @@ class _MiniMapState extends State<MiniMap> {
   GridMap? _map;
   Offset? _robot;
   double _robotYaw = 0;
+  List<TagMark> _tags = const [];
+  // 画面の短い辺に映す長さ(m)。ロボットを真ん中に置いて追う。
+  static const _minSpan = 1.0, _maxSpan = 20.0;
+  double _span = 3.0;
+  double _pinchSpan = 3.0;
 
   @override
   void initState() {
@@ -122,11 +169,17 @@ class _MiniMapState extends State<MiniMap> {
     widget.rosbridge.subscribe('$_node/map', 'nav_msgs/msg/OccupancyGrid', _onMap, throttleMs: 1000, owner: this);
     widget.rosbridge
         .subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200, owner: this);
+    widget.rosbridge.subscribe('$_node/tags', 'std_msgs/msg/String', (m) => setState(() => _tags = decodeTags(m)),
+        owner: this);
+    widget.rosbridge.subscribe('$_node/notice', 'std_msgs/msg/String', (m) {
+      if (mounted) showLocalizeNotice(context, m);
+    }, owner: this);
   }
 
   void _unsubscribe() {
-    widget.rosbridge.unsubscribe('$_node/map', owner: this);
-    widget.rosbridge.unsubscribe('$_node/robot_pose', owner: this);
+    for (final t in ['map', 'robot_pose', 'tags', 'notice']) {
+      widget.rosbridge.unsubscribe('$_node/$t', owner: this);
+    }
   }
 
   Future<void> _onMap(Map<String, dynamic> msg) async {
@@ -142,6 +195,8 @@ class _MiniMapState extends State<MiniMap> {
     });
   }
 
+  void _zoom(double factor) => setState(() => _span = (_span / factor).clamp(_minSpan, _maxSpan));
+
   @override
   Widget build(BuildContext context) {
     final map = _map;
@@ -150,24 +205,44 @@ class _MiniMapState extends State<MiniMap> {
     }
     return LayoutBuilder(builder: (context, constraints) {
       final size = constraints.biggest;
-      final scale = math.min(size.width / map.width, size.height / map.height) * 0.95;
-      final offset = Offset((size.width - map.width * scale) / 2, (size.height - map.height * scale) / 2);
-      return ClipRect(
-        child: CustomPaint(
-          size: Size.infinite,
-          painter: _MapPainter(
-            map: map,
-            scale: scale,
-            offset: offset,
-            robot: _robot,
-            robotYaw: _robotYaw,
-            zones: const [],
-            goals: const [],
-            selectedZone: null,
-            selectedGoal: null,
+      final scale = math.min(size.width, size.height) / (_span / map.resolution);
+      final center = _robot != null ? map.toPixel(_robot!) : Offset(map.width / 2, map.height / 2);
+      final offset = Offset(size.width / 2, size.height / 2) - center * scale;
+      return Stack(children: [
+        GestureDetector(
+          onScaleStart: (_) => _pinchSpan = _span,
+          onScaleUpdate: (d) {
+            if (d.pointerCount < 2) return;
+            setState(() => _span = (_pinchSpan / d.scale).clamp(_minSpan, _maxSpan));
+          },
+          child: ClipRect(
+            child: CustomPaint(
+              size: Size.infinite,
+              painter: _MapPainter(
+                map: map,
+                scale: scale,
+                offset: offset,
+                robot: _robot,
+                robotYaw: _robotYaw,
+                zones: const [],
+                goals: const [],
+                tags: _tags,
+                selectedZone: null,
+                selectedGoal: null,
+              ),
+            ),
           ),
         ),
-      );
+        Positioned(
+          right: 8,
+          bottom: 8,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            IconButton.filledTonal(onPressed: () => _zoom(1.5), icon: const Icon(Icons.zoom_in)),
+            const SizedBox(height: 4),
+            IconButton.filledTonal(onPressed: () => _zoom(1 / 1.5), icon: const Icon(Icons.zoom_out)),
+          ]),
+        ),
+      ]);
     });
   }
 }
@@ -196,6 +271,7 @@ class _MapScreenState extends State<MapScreen> {
   double _robotYaw = 0;
   double? _angle;
   final _zones = <Zone>[];
+  List<TagMark> _tags = const [];
   final _goals = <Goal>[];
   bool _dirty = false;
   String? _selectedZone;
@@ -247,10 +323,14 @@ class _MapScreenState extends State<MapScreen> {
     _ros.subscribe('$_node/robot_pose', 'geometry_msgs/msg/PoseStamped', _onPose, throttleMs: 200, owner: this);
     _ros.subscribe('$_node/zones', 'std_msgs/msg/String', _onZones);
     _ros.subscribe('$_node/angle', 'std_msgs/msg/Float64', (m) => setState(() => _angle = (m['data'] as num).toDouble()));
+    _ros.subscribe('$_node/tags', 'std_msgs/msg/String', (m) => setState(() => _tags = decodeTags(m)), owner: this);
+    _ros.subscribe('$_node/notice', 'std_msgs/msg/String', (m) {
+      if (mounted) showLocalizeNotice(context, m);
+    }, owner: this);
   }
 
   void _unsubscribe() {
-    for (final t in ['map', 'robot_pose', 'zones', 'angle']) {
+    for (final t in ['map', 'robot_pose', 'zones', 'angle', 'tags', 'notice']) {
       _ros.unsubscribe('$_node/$t', owner: this);
     }
   }
@@ -586,6 +666,7 @@ class _MapScreenState extends State<MapScreen> {
                       robotYaw: _robotYaw,
                       zones: [..._zones, ?_newZone],
                       goals: _goals,
+                      tags: _tags,
                       selectedZone: _drag == _Drag.newZone ? _newZone?.id : _selectedZone,
                       selectedGoal: _selectedGoal,
                     ),
@@ -701,6 +782,7 @@ class _MapPainter extends CustomPainter {
     required this.robotYaw,
     required this.zones,
     required this.goals,
+    required this.tags,
     required this.selectedZone,
     required this.selectedGoal,
   });
@@ -712,6 +794,7 @@ class _MapPainter extends CustomPainter {
   final double robotYaw;
   final List<Zone> zones;
   final List<Goal> goals;
+  final List<TagMark> tags;
   final String? selectedZone;
   final int? selectedGoal;
 
@@ -762,6 +845,26 @@ class _MapPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       label.paint(canvas, p + const Offset(10, -20));
+    }
+
+    for (final t in tags) {
+      final p = _screen(Offset(t.x, t.y));
+      // 紙は表の向きに垂直に貼ってあるので、紙を太い線、表の向きを短い線で描く。
+      final face = Offset(math.cos(t.yaw), -math.sin(t.yaw));
+      final along = Offset(-face.dy, face.dx) * 8;
+      final purple = Paint()
+        ..color = Colors.deepPurple
+        ..strokeWidth = 5
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(p - along, p + along, purple);
+      canvas.drawLine(p, p + face * 10, purple..strokeWidth = 2);
+      final label = TextPainter(
+        text: TextSpan(
+            text: 'Tag ${t.id}',
+            style: const TextStyle(color: Colors.deepPurple, fontSize: 12, backgroundColor: Color(0xCCFFFFFF))),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      label.paint(canvas, p + const Offset(8, 4));
     }
 
     final r = robot;
