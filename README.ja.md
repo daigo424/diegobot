@@ -6,7 +6,7 @@
 
 最終的にはTurtleBot3 Waffleのような自律移動ロボットの自作を目指す。
 
-ハードウェア詳細は [doc/wiring.md](doc/wiring.md) を参照。
+ハードウェア詳細は [doc/README.md](doc/README.md)、電源の回路図は [KiCadのPDF](doc/schematic.pdf)、配線図は [WireViz](doc/wiring/) を参照。
 
 ## 構成
 

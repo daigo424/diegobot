@@ -5,7 +5,7 @@
 
 // クアドラチャエンコーダをROS抜きでGPIO割り込みだけで動かし、カウント値・距離換算・
 // 更新レートをSerialに出す(ステップB: 低速動作確認・高速時のパルス取りこぼし確認用)。
-// ピン割当はdoc/wiring.md準拠。
+// ピン割当はdoc/README.md準拠。
 const int PIN_LEFT_ENC_A  = 18;
 const int PIN_LEFT_ENC_B  = 19;
 const int PIN_RIGHT_ENC_A = 16;
