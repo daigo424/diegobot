@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 import '../services/rosbridge_service.dart';
 import 'connection_banner.dart';
+import 'nav_mode_bar.dart';
 
 const _node = '/nav_map';
 // 角をつかんだとみなす、指と角の距離(画面の点)。
@@ -686,6 +687,7 @@ class _MapScreenState extends State<MapScreen> {
       body: Column(
         children: [
           ConnectionBanner(rosbridge: _ros, target: '開発機'),
+          NavModeBar(rosbridge: _ros, active: widget.active),
           Expanded(
             child: LayoutBuilder(builder: (context, constraints) {
               _viewSize = constraints.biggest;
