@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'nav_map = amr_navigation.nav_map:main',
+            'nav_manager = amr_navigation.nav_manager:main',
         ],
     },
 )

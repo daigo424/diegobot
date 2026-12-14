@@ -471,7 +471,7 @@ behaviors:
 # 保存先はdata/nav/maps/<MAP_NAME>/(元の地図・壁に合わせた角度・最後の位置・進入禁止の長方形・行き先・AprilTagの位置・
 # slam_toolboxのポーズグラフ)。ポーズグラフがある名前で始めると、前の地図のどこにいるかをAprilTag(見えなければスキャン)で決めて
 # 続きから作る。作り直す時は別のMAP_NAMEにする。
-MAP_NAME ?= home2
+MAP_NAME ?= myhome
 nav-map:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation mapping.launch.py map_name:=$(MAP_NAME)"
 
@@ -479,6 +479,12 @@ nav-map:
 # スマホの地図のタブで進入禁止の長方形と行き先を編集できる。make nav-mapとは同時に動かさない(どちらもmap→odomを出す)。
 nav-run:
 	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 launch amr_navigation navigation.launch.py map_name:=$(MAP_NAME)"
+
+# 地図を作る(nav-map)か保存した地図で走る(nav-run)かを、スマホの地図のタブから選んで切り替える。
+# 起動した時はNAV_MODE(mapping・navigation・stopped)とMAP_NAMEで始める。make server-upでも起動する。
+NAV_MODE ?= navigation
+nav-manager:
+	$(EXEC) $(ROS2_SERVICE) bash -c "$(CMD_ROS2_SOURCE) && $(CMD_ROS2_WS_SOURCE) && ros2 run amr_navigation nav_manager --ros-args -p mode:=$(NAV_MODE) -p map_name:=$(MAP_NAME)"
 
 # Difyからロボットを動かすのに要る3つ(perception・behaviors・robot-tools)を1つの端末でまとめて起動する。
 # PICK=vlaなら、つかむ動作を学習したポリシー(make vla-pick)で行う。
@@ -493,7 +499,7 @@ robot-agent:
 NAV ?= 1
 server-up: dify-up
 	$(COMPOSE) --env-file $(EDGE_ENV) up -d --no-recreate $(ROS2_SERVICE) perception rosbridge
-	@EXEC_NO_TTY='$(EXEC) -T' PICK=$(PICK) NAV=$(NAV) MAP_NAME=$(MAP_NAME) bash scripts/robot-agent.sh
+	@EXEC_NO_TTY='$(EXEC) -T' PICK=$(PICK) NAV=$(NAV) MAP_NAME=$(MAP_NAME) NAV_MODE=$(NAV_MODE) bash scripts/robot-agent.sh
 
 server-down: dify-down
 	docker compose -f server/object_db/docker-compose.yml down
