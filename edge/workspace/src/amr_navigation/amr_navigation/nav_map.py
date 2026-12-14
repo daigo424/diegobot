@@ -17,7 +17,7 @@ from geometry_msgs.msg import Pose2D, PoseStamped, PoseWithCovarianceStamped, Tw
 from nav2_msgs.msg import CostmapFilterInfo
 from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import CameraInfo, CompressedImage, LaserScan
-from slam_toolbox.srv import DeserializePoseGraph, SerializePoseGraph
+from slam_toolbox.srv import DeserializePoseGraph, Reset, SerializePoseGraph
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -211,6 +211,9 @@ class NavMap(Node):
             self.create_subscription(OccupancyGrid, '/map', self.on_slam_map, LATCHED)
             self.create_service(Trigger, '~/look_around', self.on_look_around, callback_group=group)
             self.create_service(Trigger, '~/save', self.on_save, callback_group=group)
+            self.create_service(Trigger, '~/rewind_map', self.on_rewind_map, callback_group=group)
+            self.create_service(Trigger, '~/clear_map', self.on_clear_map, callback_group=group)
+            self.reset_client = self.create_client(Reset, '/slam_toolbox/reset', callback_group=group)
             self.serialize_client = self.create_client(SerializePoseGraph, '/slam_toolbox/serialize_map',
                                                        callback_group=group)
             self.deserialize_client = self.create_client(DeserializePoseGraph, '/slam_toolbox/deserialize_map',
@@ -715,6 +718,42 @@ class NavMap(Node):
         finally:
             self.moving_since = time.time()
             self.restoring = False
+
+    def on_rewind_map(self, _, response):
+        if self.restoring or not os.path.exists(self.posegraph() + '.posegraph'):
+            response.success = False
+            response.message = 'busy' if self.restoring else 'no saved map to go back to'
+            return response
+        self.restoring = True
+        try:
+            self.tag_log.clear()
+            response.success = self.load_saved_map('rewound to')
+            response.message = f'back to the saved map, placed by {self.last_source}' if response.success else \
+                'could not load the saved map'
+        finally:
+            self.moving_since = time.time()
+            self.restoring = False
+        return response
+
+    def on_clear_map(self, _, response):
+        """地図を空にして今の所から作り直す。保存した地図は、次に保存するまで残す。"""
+        if self.restoring:
+            response.success, response.message = False, 'busy'
+            return response
+        self.restoring = True
+        try:
+            if self.wait(self.reset_client.call_async(Reset.Request()), 10.0) is None:
+                response.success, response.message = False, 'slam_toolbox did not reset'
+                return response
+            # 保存したタグは前の地図の座標なので、残すと新しい地図を前の地図へ戻してしまう。
+            self.saved_tags = {}
+            self.tag_log.clear()
+            self.manual_angle = 0.0
+            response.success, response.message = True, 'cleared; mapping from here'
+        finally:
+            self.moving_since = time.time()
+            self.restoring = False
+        return response
 
     def load_saved_map(self, verb):
         """保存したポーズグラフを、前の地図の上での今の位置(タグ、無ければスキャン)からslam_toolboxに読み込ませる。"""
