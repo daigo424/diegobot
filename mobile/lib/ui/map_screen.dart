@@ -758,15 +758,22 @@ class _MapScreenState extends State<MapScreen> {
               children: [
                 Text(_angle == null ? '向き -' : '向き ${_angle!.toStringAsFixed(1)}°'),
                 const SizedBox(width: 4),
+                _rotate(Icons.u_turn_left, -90, '-90°'),
                 _rotate(Icons.rotate_left, -1, '-1°'),
                 _rotate(Icons.chevron_left, -0.2, '-0.2°'),
                 _rotate(Icons.chevron_right, 0.2, '+0.2°'),
                 _rotate(Icons.rotate_right, 1, '+1°'),
+                _rotate(Icons.u_turn_right, 90, '+90°'),
               ],
             ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Wrap(
+              alignment: WrapAlignment.center,
               children: [
+                TextButton.icon(
+                  onPressed: _busy ? null : () => _call('align_to_tag', 'タグを上にそろえる'),
+                  icon: const Icon(Icons.qr_code_2),
+                  label: const Text('タグを上に'),
+                ),
                 TextButton.icon(
                   onPressed: _busy ? null : () => _call('reset_angle', '向きのリセット'),
                   icon: const Icon(Icons.restart_alt),
