@@ -21,6 +21,24 @@ class FakeNode:
         self.holding, self.held = False, None
         self.last_action, self.last_status = 'none', 'none'
         self.target = TargetMemory(120.0)
+        self.goals = ['desk', 'shelf']
+
+    pick_method = 'moveit'
+
+    def gripper_holding(self):
+        return self.holding
+
+    def pick_action(self, target, target_name):
+        return 'pick'
+
+    def goal_names(self):
+        return self.goals
+
+    def go_to(self, name):
+        self.calls.append(('go_to', name))
+        if name not in self.goals:
+            return 'UNKNOWN_GOAL', 'no goal'
+        return self.status, 'done'
 
     def run(self, name, action_type, goal):
         self.calls.append((name, goal))
@@ -135,3 +153,22 @@ def test_back_up_distance_is_limited():
     client = TestClient(create_app(FakeNode(), ''))
     assert client.post('/back_up', json={'distance_m': 0.5}).status_code == 422
     assert client.post('/back_up', json={'distance_m': -0.1}).status_code == 422
+
+
+def test_go_to_lists_and_drives_to_goals():
+    node = FakeNode()
+    client = TestClient(create_app(node, ''))
+    assert client.get('/goals').json()['names'] == ['desk', 'shelf']
+    res = client.post('/go_to', json={'goal_name': 'desk'}).json()
+    assert res['success'] is True and node.calls[-1] == ('go_to', 'desk')
+    res = client.post('/go_to', json={'goal_name': 'kitchen'}).json()
+    assert res['success'] is False and res['status'] == 'UNKNOWN_GOAL'
+
+
+def test_go_to_drops_the_kept_target():
+    node = FakeNode()
+    client = TestClient(create_app(node, ''))
+    client.post('/approach', json={'queries': ['block']})
+    client.post('/go_to', json={'goal_name': 'desk'})
+    client.post('/pick', json={'queries': ['block']})
+    assert node.calls[-1][1].target_object.position.header.frame_id == ''

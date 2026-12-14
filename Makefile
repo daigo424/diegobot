@@ -484,7 +484,8 @@ PICK ?= moveit
 robot-agent:
 	@EXEC_NO_TTY='$(EXEC) -T' PICK=$(PICK) bash scripts/robot-agent.sh
 
-# Dify(LLM)から探す・近づく・つかむ・置くを呼ぶHTTP API(/openapi.jsonがスキーマ)。make perceptionとmake behaviorsも起動しておく。
+# Dify(LLM)から探す・近づく・つかむ・置く・地図の行き先へ行く(go_to)を呼ぶHTTP API(/openapi.jsonがスキーマ)。
+# make perceptionとmake behaviorsも起動しておく。go_toを使うならmake nav-runも。
 # edge/.envはコンテナを作るときにしか読まれないため、起動のたびにその時点の値を渡す。
 robot-tools:
 	@. ./$(EDGE_ENV) && $(EXEC) -e ROBOT_TOOLS_PUBLIC_URL="$$ROBOT_TOOLS_PUBLIC_URL" -e ROBOT_TOOLS_API_KEY="$$ROBOT_TOOLS_API_KEY" \
