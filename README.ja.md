@@ -2,11 +2,56 @@
 
 [English version here](README.md)
 
-自作の差動二輪AMR（自律移動ロボット）。ROS 2 Jazzy + micro-ROSで足回りを制御し、スマホから遠隔操縦できる。
+SO-101のアームを載せた、自作の差動二輪AMR（自律移動ロボット）。Raspberry Pi 4BでROS 2 Jazzyを動かし、ESP32がmicro-ROS経由で車輪を回す。スマホのアプリから次のことができる。
 
-最終的にはTurtleBot3 Waffleのような自律移動ロボットの自作を目指す。
+- LLMのエージェント(Dify)とチャットし、名前で指定した物を探して近づき、つかんで、登録した場所へ運んで置く
+- 地図を作り、進入禁止の範囲を描き、行き先を登録して、Nav2でそこへ移動させる
+- 頭部・手首のカメラ(RGB・深度・検出結果)を見て、ジョイスティックで操縦する
+
+つかむ動作は、MoveItか、学習したVLAのポリシー(ACT・SmolVLA、LeRobot)で動かせる。ポリシーは、実機で自動で集めた記録と、Isaac Labで作った記録で学習している。
 
 ハードウェア詳細は [doc/README.md](doc/README.md)、電源の回路図は [KiCadのPDF](doc/schematic.pdf)、配線図は [WireViz](doc/wiring/) を参照。
+
+## デモ
+
+左が実機、右がスマホのアプリの画面。
+
+[![デモ動画](https://img.youtube.com/vi/aFV2J4blO_0/maxresdefault.jpg)](https://youtu.be/aFV2J4blO_0)
+
+| 外観 | 下の段: 電源と駆動 | 上の段: 制御 |
+|-|-|-|
+| <img src="doc/images/exterior.jpg" /> | <img src="doc/images/lower-deck.jpg" /> | <img src="doc/images/upper-deck.jpg" /> |
+
+下の段にはバッテリー・車輪のモーター・DC/DCコンバーター、上の段にはラズパイ・ESP32・IMU・モータードライバーが入っている。
+
+## VLA
+
+| 学習したポリシーが実機で積み木をつかむ様子(4倍速) | シミュレーターで作った記録(30倍速) |
+| - | - |
+| ![実機でのVLAのポリシーの評価](doc/images/vla-real-test.gif) | ![Isaac Lab Mimicで作った記録](doc/images/mimic.gif) |
+
+- 実機: 学習の記録は人の操作なしで集める。MoveItが積み木をランダムな場所に置いてはつかみ、そのつかむ動作を記録する。青い積み木の記録100本で学習したSmolVLAは、学習に無い色の赤い積み木を10回中9回つかめた(同じ記録で学習したACTは5/10)。
+- シミュレーター: Isaac Labの中で人が操作した20本を、Isaac Lab Mimicで100本に増やした。1本ごとに床の模様(36種類から1つ)・模様の向きと大きさ・積み木の色を変え、照明は2通り。実機の20本に足すと、SmolVLAはシミュレーターでは3/20から13/20に上がったが、実機でははっきりした差は出なかった。
+
+評価は人の手なしで回る。MoveItが積み木を各場所に置き、ポリシーを30秒動かし、頭部・手首カメラのコマを残して成否を確かめる。積み木が車体に近すぎてMoveItで拾い直せない時は、車体を下げてつかみ直す。`back_up_before_policy:=true`を付けると、積み木がとても近い時は、ポリシーを動かす前にも下がる。
+
+```sh
+make perception    # 1つ目の端末
+make behaviors     # 2つ目の端末(MoveIt・つかむ動作・下がる動作)
+make vla-eval EVAL_JOBS="smolvla_pick_block_auto_black_100 act_pick_block_auto_black_100" \
+  EVAL_RUN=smolvla_vs_act_red OBJECT="red block" ROUNDS="1 2" \
+  EVAL_ARGS="-p back_up_before_policy:=true"
+```
+
+## VLAのための強化学習
+
+| PPOの更新の回数 | 0 | 500 | 2000 |
+| - | - | - | - |
+| | ![更新0回のPPOの先生](doc/images/clip_model_0.gif) | ![更新500回のPPOの先生](doc/images/clip_model_500.gif) | ![更新2000回のPPOの先生](doc/images/clip_model_2000.gif) |
+
+PPOの先生(rsl_rl)が、Isaac Labで1024台を並べて積み木のつかみ方を学ぶ。1回の更新で、シミュレーターの24,576ステップを使う。先生が成功した動きを記録にして、SmolVLAの学習に足す。実機では、ポリシーに試させた経験をRECAPに近い形でも使う。価値関数で各ステップを評価し、その有利さを指示文に足して学び直す。
+
+実機(赤・青の積み木、各20回)では、自動で集めた記録だけのポリシーが19/20、RECAP風の記録を足すと18/20、PPOの先生の記録を足すと17/20、両方で18/20だった。元のポリシーがすでにほとんど成功しているため、差は偶然の範囲。
 
 ## 構成
 
@@ -18,9 +63,13 @@ diegobot/
 │   ├── esp32/          # ESP32ファームウェア(PlatformIO)。本番/動作確認テスト一式(現在使用中)
 │   ├── pico/           # Picoファームウェア(PlatformIO)。本番/動作確認テスト一式 → edge/pico/README.md
 │   └── provisioning/   # ラズパイの初期セットアップ自動化 + BLE Wi-Fiプロビジョニングデーモン → edge/provisioning/README.md
-├── server/vla/          # VLAのデータ集め・学習・実行(LeRobot、Isaac Lab) → server/vla/README.md
-├── mobile/              # Flutterアプリ「diegoctl」(BLEプロビジョニング + ジョイスティック操縦)
-├── doc/                 # 配線などハードウェアドキュメント
+├── server/
+│   ├── vla/            # VLAのデータ集め・学習・実行(LeRobot、Isaac Lab) → server/vla/README.md
+│   ├── dify/           # Dify(LLMのエージェント)の設定。make dify-upで取得して起動する
+│   └── object_db/      # 物体の記憶に使うPostgreSQL + pgvector
+├── mobile/              # Flutterアプリ「diegoctl」(チャット・カメラ・地図・ジョイスティック・BLEプロビジョニング)
+├── scripts/             # ロボットのエージェントの起動スクリプト、makeのTab補完
+├── doc/                 # 配線・回路図などハードウェアドキュメント
 └── Makefile             # 開発・デプロイの各種操作をまとめたエントリポイント
 ```
 
@@ -32,6 +81,12 @@ make up             # コンテナ群を起動 (diegobot / rosbridge / micro-ros
 make down           # 停止
 make login          # diegobotコンテナへ入る
 make vendor-import  # edge/workspace/vendor.reposに書かれたサードパーティパッケージを取得(新規clone直後やvendor.repos更新時に実行)
+```
+
+アプリに必要なもの(Dify・認識・つかむ動作・移動・ロボットのツールのAPI)を開発機でまとめて起動する:
+
+```sh
+make server-up      # Ctrl-Cで止め、そのあとmake server-down
 ```
 
 モーター動作確認:
@@ -70,7 +125,7 @@ make pi-push-image
 
 ## モバイルアプリ (diegoctl)
 
-`mobile/` にFlutterアプリがある。BLE経由のWi-Fiプロビジョニング画面と、rosbridge経由で`/cmd_vel`を送るジョイスティック操縦画面を持つ。
+`mobile/` にFlutterアプリがある。Difyのエージェントとのチャット画面、rosbridge経由のカメラ・地図・ジョイスティック操縦の画面、BLE経由のWi-Fiプロビジョニング画面を持つ。
 
 ```sh
 make android-install   # リリースAPKをビルドして接続中の実機へインストール
