@@ -10,7 +10,7 @@ SO-101のアームを載せた、自作の差動二輪AMR（自律移動ロボ�
 
 つかむ動作は、MoveItか、学習したVLAのポリシー(ACT・SmolVLA、LeRobot)で動かせる。ポリシーは、実機で自動で集めた記録と、Isaac Labで作った記録で学習している。
 
-ハードウェア詳細は [doc/README.md](doc/README.md)、電源の回路図は [KiCadのPDF](doc/schematic.pdf)、配線図は [WireViz](doc/wiring/) を参照。
+ハードウェア詳細は [doc/hardware.md](doc/hardware.md)、電源の回路図は [KiCadのPDF](doc/schematic.pdf)、配線図は [WireViz](doc/wiring/)、`make`のコマンドの説明は [doc/make.md](doc/make.md) を参照。
 
 ## デモ
 

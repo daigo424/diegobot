@@ -11,7 +11,7 @@ A self-built differential-drive AMR (autonomous mobile robot) with an SO-101 arm
 
 Picking runs either on MoveIt or on a learned VLA policy (ACT / SmolVLA, LeRobot). The policies are trained on demos collected automatically on the real robot and generated in Isaac Lab.
 
-See [doc/README.md](doc/README.md) for hardware details, the [power schematic (KiCad, PDF)](doc/schematic.pdf), and the [wiring diagrams (WireViz)](doc/wiring/).
+See [doc/hardware.md](doc/hardware.md) for hardware details, the [power schematic (KiCad, PDF)](doc/schematic.pdf), the [wiring diagrams (WireViz)](doc/wiring/), and [doc/make.md](doc/make.md) for every `make` command (in Japanese).
 
 ## Demo
 

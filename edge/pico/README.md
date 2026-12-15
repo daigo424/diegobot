@@ -1,6 +1,6 @@
 # edge/pico/ 動作テスト一覧
 
-`src/main.cpp` の `#include` を切り替えて、目的に応じたファームウェアをPicoへ書き込む。ピン配置は `doc/README.md` 参照。
+`src/main.cpp` の `#include` を切り替えて、目的に応じたファームウェアをPicoへ書き込む。ピン配置は `doc/hardware.md` 参照。
 
 `motor/` = モーター制御まわり、`imu/` = IMU(GY-521/MPU6050)まわりのテスト。`production/` は本番ファームウェアなのでテスト分類の外、`src/`直下に置く。
 
