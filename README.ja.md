@@ -14,7 +14,7 @@ SO-101のアームを載せた、自作の差動二輪AMR（自律移動ロボ�
 
 ## デモ
 
-左が実機、右がスマホのアプリの画面。
+左が実機、右がスマホのアプリの画面。画像をクリックするとYouTubeで動画を見られる。
 
 [![デモ動画](https://img.youtube.com/vi/aFV2J4blO_0/maxresdefault.jpg)](https://youtu.be/aFV2J4blO_0)
 

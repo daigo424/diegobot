@@ -15,7 +15,7 @@ See [doc/README.md](doc/README.md) for hardware details, the [power schematic (K
 
 ## Demo
 
-Left: the real robot. Right: the app on the phone.
+Left: the real robot. Right: the app on the phone. Click the image to watch the video on YouTube.
 
 [![Demo video](https://img.youtube.com/vi/aFV2J4blO_0/maxresdefault.jpg)](https://youtu.be/aFV2J4blO_0)
 
