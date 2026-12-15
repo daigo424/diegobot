@@ -220,6 +220,18 @@ class PickBlockTeacherEnvCfg(PickBlockEnvCfg):
 
 
 @configclass
+class PickBlockTeacherPlayEnvCfg(PickBlockTeacherEnvCfg):
+    """For recording the teacher: a Kit camera far out, aimed at the centre of the env grid."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        from isaaclab_visualizers.kit import KitVisualizerCfg
+        # play.py records from the first visualizer; env_cfg.viewer is no longer forwarded to it.
+        self.sim.visualizer_cfgs = [KitVisualizerCfg(headless=True, origin_type='world',
+                                                     eye=(3.8, -3.8, 3.2), lookat=(0.0, 0.0, 0.0))]
+
+
+@configclass
 class PickBlockTeacherPPOCfg(RslRlOnPolicyRunnerCfg):
     num_steps_per_env = 24
     max_iterations = 3000

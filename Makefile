@@ -415,6 +415,17 @@ vla-rl-sim-train-teacher:
 	  python scripts/reinforcement_learning/train.py --rl_library rsl_rl --task Diegobot-PickBlock-Teacher-v0 \
 	    --external_callback diegobot_tasks.register --max_iterations $(RL_ITERS) $(if $(TEACHER_FROM),--checkpoint $(TEACHER_FROM))
 
+# 先生のチェックポイント(TEACHER、model_<回>.pt)を動かしてmp4に撮る。動画はチェックポイントと同じフォルダのvideos/play/。
+# PLAY_ENVSで並べる環境の数、PLAY_STEPSで撮る歩数(1回が8秒・240歩)を変える。
+# 視点は並んだ環境の全体を遠くの斜め上から見る(pick_block_rl.pyのPickBlockTeacherPlayEnvCfg)。
+PLAY_ENVS  ?= 16
+PLAY_STEPS ?= 480
+vla-rl-sim-play:
+	$(if $(TEACHER),,$(error TEACHER に先生のチェックポイント(model_<回>.pt)を渡してください))
+	$(ISAAC_ENV) && python scripts/reinforcement_learning/play.py --rl_library rsl_rl --task Diegobot-PickBlock-Teacher-Play-v0 \
+	  --external_callback diegobot_tasks.register --checkpoint $(abspath $(TEACHER)) \
+	  --num_envs $(PLAY_ENVS) --video --video_length $(PLAY_STEPS) --headless
+
 # 先生(TEACHER、make vla-rl-sim-train-teacherのmodel_<回>.pt)を動かして持ち上げた回を記録し、照明500と750で
 # 頭部・手首カメラと見た目の散らしを付けて再生し直し、LeRobotデータセットdata/vla/lerobot/pick_block_sim_teacher
 # (指示文はTASK)とpick_block_sim_teacher_adv(指示文はADV_TASK、C1と混ぜる用)にする。
