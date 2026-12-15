@@ -48,8 +48,9 @@ behavior_server:
     standoff: 0.18  # m
     # 高さが水平の長辺のこの倍より大きい物は、manipulatorが横からつかむ(manipulator.yamlのside_ratioと揃える)。
     side_ratio: 1.2
-    # 横からつかむ物を止める位置(base_linkでの前・左)。アームの正面で、manipulatorの横づかみが届く所。
-    side_target: [0.28, 0.069]  # m
+    # 横からつかむ物を止める位置(base_linkでの前・左)。アームの正面で、manipulatorの横づかみが届く所
+    # (manipulator.yamlのside_reach_extraだけ奥へ差し込んでも届くよう、その分手前にする)。
+    side_target: [0.265, 0.069]  # m
     # 名前で指定された物を見分けるときに止まる位置(base_linkから前)。手首カメラが車体に当たらず、見下ろしすぎない
     # 姿勢で物から0.2〜0.5mに置ける。近いと見下ろす角度が深くなり、VLMが違う物を選びやすい。
     view_standoff: 0.50  # m

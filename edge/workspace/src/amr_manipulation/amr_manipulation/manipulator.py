@@ -84,6 +84,8 @@ class Manipulator(Node):
         self.side_pitches = np.radians(p('side_pitches', [0.0]).value)
         self.side_seeds = p('side_seeds', [0.0]).value
         self.side_pregrasp = p('side_pregrasp', 0.06).value
+        self.side_reach_extra = p('side_reach_extra', 0.0).value
+        self.side_fixed_gap = p('side_fixed_gap', 0.005).value
         self.side_min_z = p('side_min_z', 0.03).value
         self.side_height_ratio = p('side_height_ratio', 0.7).value
         self.side_gripper_open = p('side_gripper_open', 0.7).value
@@ -119,6 +121,8 @@ class Manipulator(Node):
         self.busy = False
         # つかんだ物の底から道具点までの高さ。置くときに、物の底が面に着く高さまで下ろすために使う。
         self.held_tool_height = None
+        # 横からつかんだときの傾き。同じ傾きで下ろせば物はつかんだときの縦の向きのまま置ける(真下向きにすると寝る)。
+        self.held_side_pitch = None
         self.prior_yaw = None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, None, spin_thread=True)
@@ -195,6 +199,7 @@ class Manipulator(Node):
                 raise ArmFailed('grasp', 'gripper closed on nothing')
             # 物は床に置かれている前提で、底(床)から道具点までの高さを覚えておく。
             self.held_tool_height = plan['z'] - self.floor_z
+            self.held_side_pitch = plan['pitch'] if plan.get('side') else None
             self.stage(goal_handle, PickObject, 'lifting')
             if plan.get('side'):
                 end = np.asarray(plan['end'])
@@ -309,11 +314,19 @@ class Manipulator(Node):
         result.object = self.in_base(target)
         if self.is_tall(target):
             # 背の高い物は重心が中心より上にあり、中心より下を挟むと持ち上げたときに回って落ちるため、上の方を挟む。
-            plan = self.plan_side((prior[0], prior[1], self.floor_z + self.side_height_ratio * target.obb_extents.z))
+            ray = np.asarray(prior[:2], dtype=float) - self.side_ik.pan_origin
+            ray /= np.linalg.norm(ray)
+            # 動くのは右の指だけなので、両指の中間に合わせると右の指が物を左の指まで押して寄せ、滑ったり傾いたりする。
+            # 左の固定側の指を物の左の面にside_fixed_gapだけ空けて添わせる(道具点は両指の中間なので、その差だけ右へずらす)。
+            half = 0.5 * max(target.obb_extents.x, target.obb_extents.y)
+            shift = half + self.side_fixed_gap + self.side_tcp_offset[0]
+            left = np.array([-ray[1], ray[0]])
+            x, y = np.asarray(prior[:2], dtype=float) + self.side_reach_extra * ray + shift * left
+            plan = self.plan_side((x, y, self.floor_z + self.side_height_ratio * target.obb_extents.z))
             if plan is None:
-                raise ArmFailed('out_of_reach', f'the tall target at ({prior[0]:.2f}, {prior[1]:.2f}) cannot be '
+                raise ArmFailed('out_of_reach', f'the tall target at ({x:.2f}, {y:.2f}) cannot be '
                                                 f'grasped from the side')
-            self.get_logger().info(f'grasping the given target from the side at ({prior[0]:.3f}, {prior[1]:.3f}, '
+            self.get_logger().info(f'grasping the given target from the side at ({x:.3f}, {y:.3f}, '
                                    f'{plan["z"]:.3f}), {np.degrees(plan["pitch"]):.0f} deg below horizontal')
             return target, plan
         # フィギュアのように端をつかむと外れる物があるため、中心の真上から下ろし、高さは中心(OBBなら高さの半分)にする。
@@ -414,8 +427,10 @@ class Manipulator(Node):
             if req.release_here:
                 self.stage(goal_handle, PlaceObject, 'releasing')
                 self.grip(self.gripper_open)
+            elif self.held_side_pitch is not None and self.held_tool_height is not None:
+                self.place_standing(goal_handle, req, self.held_tool_height, [self.held_side_pitch], self.side_ik)
             elif req.upright:
-                self.place_upright(goal_handle, req)
+                self.place_standing(goal_handle, req, self.upright_half_length, self.upright_pitches, self.upright_ik)
             else:
                 line, surface = self.place_target(req.position)
                 held = self.held_tool_height if self.held_tool_height is not None else self.min_tool_z - self.floor_z
@@ -445,6 +460,7 @@ class Manipulator(Node):
                 self.stage(goal_handle, PlaceObject, 'retreating')
                 self.move_to(dict(zip(self.arm_joints, self.look_joints)))
             self.held_tool_height = None
+            self.held_side_pitch = None
             result.error_code, result.message = PlaceObject.Result.SUCCESS, 'released'
             goal_handle.succeed()
         except ArmFailed as e:
@@ -453,31 +469,32 @@ class Manipulator(Node):
             self.busy = False
         return result
 
-    def plan_upright(self, xy, surface):
-        """xyの面に立てて置くため、横づかみの向きで物の真上upright_lowerから下ろし、離してから道具の向きに
-        upright_retreatだけ引き抜く道の(つかむ位置, 傾き, 向き)。届かなければNone。"""
-        z = max(surface + self.upright_half_length + self.place_clearance, self.side_min_z)
+    def plan_standing(self, xy, z, pitches, ik):
+        """xyに立てて置くため、横づかみの向きで道具点の高さzの真上upright_lowerから下ろし、離してから道具の向きに
+        upright_retreatだけ引き抜く道の(道具点の位置, 傾き, 向き)。届かなければNone。"""
         end = np.array([xy[0], xy[1], z])
-        found = self.solve_side(end, self.upright_pitches, ik=self.upright_ik)
+        found = self.solve_side(end, pitches, ik=ik)
         if found is None:
             return None
         _, pitch, direction = found
         back = end - self.upright_retreat * direction
         for point in (end + [0.0, 0.0, self.upright_lower], back, back + [0.0, 0.0, self.upright_raise]):
-            if self.solve_side(point, [pitch], direction=direction, ik=self.upright_ik) is None:
+            if self.solve_side(point, [pitch], direction=direction, ik=ik) is None:
                 return None
         return end, pitch, direction
 
-    def place_upright(self, goal_handle, req):
+    def place_standing(self, goal_handle, req, height, pitches, ik):
+        """横づかみの向きのまま、物の底から道具点までheightの物を面に立てて置く。"""
         if req.position.header.frame_id:
             line, surface = self.place_target(req.position)
             candidates = [line]
         else:
             # 横づかみの向きは付け根の鉛直軸を通る面の中でしか向けられないため、アームの正面に並べて試す。
             surface = self.floor_z
-            y = self.upright_ik.pan_origin[1]
+            y = ik.pan_origin[1]
             candidates = [(x, y) for x in np.arange(self.upright_x_range[1], self.upright_x_range[0] - 1e-6, -0.01)]
-        plan = next((r for r in (self.plan_upright(c, surface) for c in candidates) if r is not None), None)
+        z = max(surface + height + self.place_clearance, self.side_min_z)
+        plan = next((r for r in (self.plan_standing(c, z, pitches, ik) for c in candidates) if r is not None), None)
         if plan is None:
             line = candidates[0]
             raise ArmFailed('out_of_reach', f'cannot stand the object up at ({line[0]:.2f}, {line[1]:.2f})')
@@ -486,18 +503,18 @@ class Manipulator(Node):
         self.get_logger().info(f'standing the object up at ({end[0]:.3f}, {end[1]:.3f}), tool at {end[2]:.3f} m, '
                                f'{np.degrees(pitch):.0f} deg below horizontal')
         self.stage(goal_handle, PlaceObject, 'approaching')
-        q = self.solve_side(above, [pitch], direction=direction, ik=self.upright_ik)[0]
+        q = self.solve_side(above, [pitch], direction=direction, ik=ik)[0]
         self.move_to(q)
         self.stage(goal_handle, PlaceObject, 'lowering')
-        self.move_side_linear(above, end, pitch, direction, self.upright_ik)
+        self.move_side_linear(above, end, pitch, direction, ik)
         self.stage(goal_handle, PlaceObject, 'releasing')
         self.grip(self.gripper_open)
         self.stage(goal_handle, PlaceObject, 'lifting')
         # 上へ抜くと開いた指の先が物の上の端に引っかかるため、指の向きに沿って手前へ抜く。
         back = end - self.upright_retreat * direction
-        self.move_side_linear(end, back, pitch, direction, self.upright_ik)
+        self.move_side_linear(end, back, pitch, direction, ik)
         # 引き抜いたままの低い姿勢は、MoveItの形では腕が車体に重なり計画を始められないため、上げてから戻る。
-        self.move_side_linear(back, back + [0.0, 0.0, self.upright_raise], pitch, direction, self.upright_ik)
+        self.move_side_linear(back, back + [0.0, 0.0, self.upright_raise], pitch, direction, ik)
         self.grip(self.gripper_close)
         self.stage(goal_handle, PlaceObject, 'retreating')
         self.move_to(dict(zip(self.arm_joints, self.look_joints)))
