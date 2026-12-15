@@ -867,7 +867,7 @@ class BehaviorServer(Node):
 
     def arm_to(self, joints):
         code = move_joints(self.move_client, self.planning_group, self.arm_joints,
-                           dict(zip(self.arm_joints, joints)), self.velocity_scaling)
+                           dict(zip(self.arm_joints, joints)), self.velocity_scaling, execute_client=self.arm_client)
         if code != MoveItErrorCodes.SUCCESS:
             raise Failed(SearchObject.Result.FAILED, f'arm move failed (MoveIt error code {code})')
 
