@@ -25,6 +25,10 @@ Left: the real robot. Right: the app on the phone. Click the image to watch the 
 
 The lower deck holds the batteries, wheel motors and DC/DC converters. The upper deck holds the Raspberry Pi, ESP32, IMU and motor driver.
 
+![The two LiDAR scans and the merged scan in RViz](doc/images/lidar-rviz.png)
+
+Two LiDARs sit at the front right and rear left corners, so together they see all around the robot. Orange is the front-right scan, light blue the rear-left scan, and purple the two merged into one `/scan` for SLAM and Nav2 (`make view-robot`). The two scans are merged into `base_link`, the frame at the robot's center that SLAM and Nav2 use, so the merged scan is drawn at the height of the robot base and looks shifted below the other two. Only the positions in the horizontal plane are used, so this offset is just how it is drawn.
+
 ## VLA
 
 | Learned policy picking the block on the real robot (4x) | Demos generated in simulation (30x) |
