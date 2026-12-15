@@ -6,7 +6,7 @@
 
 電気的な設計(電源A・Bの分け方、保護素子・コンデンサの値とその理由、TB6612まわり)は[KiCadの回路図(PDF)](schematic.pdf)に描いている。元は`diegobot/diegobot.kicad_sch`。コネクタ・線の色など実物の配線は下のWireVizの図が担当する。
 
-ピンごとの配線図は[WireViz](https://github.com/wireviz/WireViz)で書いている。元は`wiring/*.yml`で、`wireviz wiring/power.yml wiring/chassis.yml wiring/arm.yml`でSVGを作り直す。
+ピンごとの配線図は[WireViz](https://github.com/wireviz/WireViz)で書いている(3枚まとめて見るなら[wiring/README.md](wiring/README.md))。元は`wiring/*.yml`で、`wireviz wiring/power.yml wiring/chassis.yml wiring/arm.yml`でSVGを作り直す。
 
 - [電源A・USB](wiring/power.svg)
 - [車体(ESP32・TB6612・IMU・モーター)](wiring/chassis.svg)
