@@ -418,13 +418,19 @@ vla-rl-sim-train-teacher:
 # 先生のチェックポイント(TEACHER、model_<回>.pt)を動かしてmp4に撮る。動画はチェックポイントと同じフォルダのvideos/play/。
 # PLAY_ENVSで並べる環境の数、PLAY_STEPSで撮る歩数(1回が8秒・240歩)を変える。
 # 視点は並んだ環境の全体を遠くの斜め上から見る(pick_block_rl.pyのPickBlockTeacherPlayEnvCfg)。
-PLAY_ENVS  ?= 16
-PLAY_STEPS ?= 480
+# mp4と同じ名前のGIFも作る(PLAY_GIF_FPS・PLAY_GIF_WIDTHで大きさを変える)。
+PLAY_ENVS      ?= 16
+PLAY_STEPS     ?= 480
+PLAY_GIF_FPS   ?= 15
+PLAY_GIF_WIDTH ?= 640
 vla-rl-sim-play:
 	$(if $(TEACHER),,$(error TEACHER に先生のチェックポイント(model_<回>.pt)を渡してください))
 	$(ISAAC_ENV) && python scripts/reinforcement_learning/play.py --rl_library rsl_rl --task Diegobot-PickBlock-Teacher-Play-v0 \
 	  --external_callback diegobot_tasks.register --checkpoint $(abspath $(TEACHER)) \
 	  --num_envs $(PLAY_ENVS) --video --video_length $(PLAY_STEPS) --headless
+	mp4=$$(ls -t $(dir $(abspath $(TEACHER)))videos/play/clip_$(basename $(notdir $(TEACHER)))_*.mp4 | head -n 1) && \
+	  ffmpeg -v error -y -i $$mp4 -vf "fps=$(PLAY_GIF_FPS),scale=$(PLAY_GIF_WIDTH):-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse" \
+	    $${mp4%.mp4}.gif && ls -la $$mp4 $${mp4%.mp4}.gif
 
 # 先生(TEACHER、make vla-rl-sim-train-teacherのmodel_<回>.pt)を動かして持ち上げた回を記録し、照明500と750で
 # 頭部・手首カメラと見た目の散らしを付けて再生し直し、LeRobotデータセットdata/vla/lerobot/pick_block_sim_teacher
