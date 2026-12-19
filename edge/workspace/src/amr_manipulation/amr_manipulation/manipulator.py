@@ -1,4 +1,5 @@
 import copy
+import threading
 import time
 
 import numpy as np
@@ -119,6 +120,7 @@ class Manipulator(Node):
         self.ik = None
         self.joints = {}
         self.busy = False
+        self.lock = threading.Lock()
         # つかんだ物の底から道具点までの高さ。置くときに、物の底が面に着く高さまで下ろすために使う。
         self.held_tool_height = None
         # 横からつかんだときの傾き。同じ傾きで下ろせば物はつかんだときの縦の向きのまま置ける(真下向きにすると寝る)。
@@ -159,9 +161,10 @@ class Manipulator(Node):
 
     def on_goal(self, _):
         # アームは1本なので、実行中の依頼があれば新しい依頼は断る。
-        if self.busy:
-            return GoalResponse.REJECT
-        self.busy = True
+        with self.lock:
+            if self.busy:
+                return GoalResponse.REJECT
+            self.busy = True
         return GoalResponse.ACCEPT
 
     # --- つかむ ---
