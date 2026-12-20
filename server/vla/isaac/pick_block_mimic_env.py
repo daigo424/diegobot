@@ -7,16 +7,16 @@ fingertip position. Import only after the simulation app has started.
 import os
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import isaaclab.utils.math as PoseUtils
 import torch
 from isaaclab.envs import ManagerBasedRLMimicEnv
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pick_block_env import REPO  # noqa: E402
 from pick_block_mimic import EEF  # noqa: E402
 
-URDF = REPO / '.claude/report/isaac-scene-inputs/robot.urdf'
+URDF = Path(__file__).resolve().parent / 'robot.urdf'
 ARM = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']
 # Trading 1 rad of orientation for 5 cm keeps the fingertips on target when the full pose is out of reach.
 ORIENTATION_WEIGHT = 0.05

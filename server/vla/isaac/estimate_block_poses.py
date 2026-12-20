@@ -17,8 +17,7 @@ from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from PIL import Image
 from scipy.spatial.transform import Rotation
 
-REPO = Path(__file__).resolve().parents[3]
-URDF = REPO / '.claude/report/isaac-scene-inputs/robot.urdf'
+URDF = Path(__file__).resolve().parent / 'robot.urdf'
 JOINTS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper']
 # Block centre in gripper_frame_link: midway between the fixed and moving fingertips, which close along x and reach
 # the frame's origin plane; the block's half height lies back towards the wrist (-z).

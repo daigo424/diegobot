@@ -41,7 +41,7 @@ from diegobot_scene import ARM_JOINTS, BLOCK_SIZE, HOME_JOINTS  # noqa: E402
 from pick_block_env import record_successes, save_success  # noqa: E402
 from pick_block_mimic import PickBlockMimicEnvCfg, PickBlockMimicVisualEnvCfg  # noqa: E402
 
-URDF = REPO / '.claude/report/isaac-scene-inputs/robot.urdf'
+URDF = Path(__file__).resolve().parent / 'robot.urdf'
 MANIPULATOR = REPO / 'edge/workspace/src/amr_manipulation/config/manipulator.yaml'
 # Range the block centre is drawn from (base_footprint and base_link share x and y); poses the grasp cannot
 # reach are drawn again.
