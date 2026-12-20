@@ -7,7 +7,7 @@
 #include <Adafruit_Sensor.h>
 
 // GY-521(MPU6050)からAdafruit_MPU6050ライブラリ経由で加速度・角速度を読む。
-// フェーズ1のI2Cスキャン(0x68確認)は済んでいる前提。
+// 先にi2c-scanで、0x68に応答があることを確かめておく。
 const int PIN_SDA = 20;
 const int PIN_SCL = 21;
 

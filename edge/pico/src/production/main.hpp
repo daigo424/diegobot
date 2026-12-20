@@ -264,7 +264,7 @@ void publish_imu() {
   imu_msg.angular_velocity.x = g.gyro.x;
   imu_msg.angular_velocity.y = g.gyro.y;
   imu_msg.angular_velocity.z = g.gyro.z;
-  // 未キャリブレーションの暫定値(tasks/robot-assembly.mdでキャリブレーション後に実測値へ更新)。
+  // 未キャリブレーションの暫定値(車体確定後のキャリブレーションで実測値へ更新する)。
   // 全て0のままだと「無限に信頼できる測定値」とEKFに解釈されてしまうため、必ず非ゼロにする。
   imu_msg.angular_velocity_covariance[0] = 0.02;
   imu_msg.angular_velocity_covariance[4] = 0.02;

@@ -33,8 +33,8 @@ services:
 
     volumes:
       - ../workspace:/workspace
-      # クラウド化後はSeaweedFS(S3互換)に置き換わる想定のデータ置き場(.claude/rules/default.md
-      # 参照)。build_map.launch.pyが保存する地図もここに置く(/data/maps)。
+      # クラウド化後はSeaweedFS(S3互換)に置き換わる想定のデータ置き場。
+      # build_map.launch.pyが保存する地図もここに置く(/data/maps)。
       - ../../data:/data
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
     working_dir: /workspace
