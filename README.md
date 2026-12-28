@@ -40,16 +40,18 @@ Two LiDARs sit at the front right and rear left corners, so together they see al
 
 ### Results
 
+The task is always the same: pick up a block from the floor and lift it. SmolVLA gets a single instruction, `Pick up the block`, with no color in it (only the RECAP-style policy has the advantage, `Advantage: positive`, added at the end). ACT takes no instruction and acts only on the camera images and joint angles.
+
 Policies compared in one row were tested at the same spots, back to back in the same session except the first row (different days).
 
 | Compared | Result | What it showed |
 |-|-|-|
 | Demos: 20 teleoperated vs 50 collected automatically with MoveIt (ACT, 5 spots) | 3/5 vs 5/5 | Automatic collection also covers sideways blocks, which were rare in teleoperation |
 | Number of demos: 25 vs 50 (ACT, blue block) | 4/10 vs 10/10 | More demos help |
-| Number of demos: 50 vs 100 (ACT, red block not in training) | 7/10 vs 4/10 | More demos do not make it robust to a new color |
-| Model: SmolVLA vs ACT (same 100 demos, red block) | 9/10 vs 5/10 | A model pretrained on language and images copes better with a new color |
+| Number of demos: 50 vs 100 (ACT, red block not in training) | 7/10 vs 4/10 | The gap is within chance, and there was no sign of getting better on red. Hypothesis: the 50 added demos were also all blue, so the policy may rely more on color than shape. To test: compare with the same number of demos in mixed colors |
+| Model: SmolVLA vs ACT (same 100 demos, red block) | 9/10 vs 5/10 | SmolVLA tends to cope better with a new color. Hypothesis: its pretrained language and vision parts stay frozen, so "block" is not tied to blue, while ACT has no language and tends to rely on how the blue demos look. To test: change the instruction to see whether language matters |
 | Adding the simulated demos (SmolVLA) | Sim 3/20 to 13/20, real 1/5 to 1/5 | The gap between simulation and the real robot is large |
-| Reinforcement learning: base, RECAP-style, PPO teacher, both (SmolVLA, red and blue) | 19, 18, 17, 18 /20 | The base policy is already near the top, and the differences are within chance |
+| Reinforcement learning: base, RECAP-style, PPO teacher, both (SmolVLA, red and blue) | 19, 18, 17, 18 /20 | The base policy is already near the top, and the differences are within chance. A bug found later added the advantage twice to some instructions in the training data of the RECAP-style and combined policies. To do: fix it, retrain and compare again |
 | Backing up first when the block is right in front of the robot (MoveIt, SmolVLA, RECAP-style, red) | 8, 10, 10 /10 | Moving the robot so the block is within reach helped the most |
 
 The test runs without a person: MoveIt puts the block at each test spot, the policy gets 30 seconds, and the head and wrist camera frames are saved to check the result. When the block ends up too close to the robot body for MoveIt to pick it up again, the robot backs up and retries. With `back_up_before_policy:=true` it also backs up before the policy starts if the block is very close.
