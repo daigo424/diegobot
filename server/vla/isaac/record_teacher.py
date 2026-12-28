@@ -1,8 +1,7 @@
-"""Run the PPO teacher on random block poses and save the episodes it lifts the block in, without images.
+"""PPOの先生をランダムな位置の積み木で動かし、持ち上げられたエピソードを画像なしで保存する。
 
-The output has the layout of make vla-sim-collect-manual's recordings (start arm angles and block pose, absolute joint
-targets per step), so render_sources.py can replay it with the cameras and the varied look. Run with the Isaac Lab
-Python environment, e.g.
+出力はmake vla-sim-collect-manualの記録と同じ形(始めのアームの角度と積み木の位置、ステップごとの絶対の関節の目標)なので、
+render_sources.pyで、カメラを付けて見た目を変えながら再生できる。Isaac LabのPython環境で動かす。例:
     python server/vla/isaac/record_teacher.py logs/rsl_rl/diegobot_pick_block_teacher/<run>/model_2999.pt \
         --out data/vla/isaac/raw/pick_block_teacher.hdf5 --episodes 200
 """
@@ -43,7 +42,7 @@ from pick_block_rl import PickBlockTeacherEnvCfg, PickBlockTeacherPPOCfg, LIFTED
 
 
 def stretch(targets, factor):
-    """Linearly resample the target rows to ``factor`` times as many steps."""
+    """目標の並びを直線で補間し、ステップ数を`factor`倍にする。"""
     if factor == 1.0:
         return targets
     n = len(targets)
@@ -70,7 +69,7 @@ def main():
         arm = joint_ids(robot, ARM_JOINTS)
         horizon = int(base.max_episode_length)
         lift_height = LIFT_HEIGHT if args.lift_height is None else args.lift_height
-        # The relative arm action can aim past the joint limits; the real arm's controller would refuse such targets.
+        # アームのアクションは相対なので、目標が関節の範囲を超えることがある。実機のコントローラはそのような目標を断る。
         limits = robot.data.joint_pos_limits.torch[0, arm].cpu().numpy()
 
         os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)

@@ -1,10 +1,10 @@
-"""Drive the simulated arm with the SO-101 leader arm and record picks as Isaac Lab HDF5 files (Mimic's source demos).
+"""SO-101のリーダーアームでシミュレーターのアームを動かし、つかむ動きをIsaac LabのHDF5に記録する(Mimicの元の見本)。
 
-The keys follow the real recorder (amr_teleop record_episodes): Enter starts an episode (the simulated arm jumps to the
-leader's pose and the block is placed anew) and stops and saves it, f saves it as failed, x discards it or deletes the
-last saved one, n <memo> sets the scene memo, q quits. Stopping with Enter saves a success only when the block is held
-lifted; otherwise the episode goes to the failed file. The leader is read straight from its servo bus with the same
-calibration as the real teleop, so no ROS is needed. Run with the Isaac Lab Python environment and a viewer, e.g.
+キーは実機の記録(amr_teleopのrecord_episodes)に合わせる。Enterで記録を始め(アームがリーダーの姿勢に飛び、積み木を
+置き直す)、もう一度Enterで止めて保存する。fは失敗として保存、xは捨てるか直前に保存した1本を消す、n <メモ>は場面のメモ、
+qは終わる。Enterで止めたとき、積み木を持ち上げていれば成功、そうでなければ失敗のファイルへ保存する。
+リーダーはサーボのバスから直接、実機の操作と同じ校正で読むので、ROSは要らない。
+Isaac LabのPython環境で、画面を出して動かす。例:
     python server/vla/isaac/record_teleop.py --viz kit --dataset_dir data/vla/isaac/raw/pick_block --task "Pick up the block"
 """
 
@@ -38,7 +38,7 @@ parser.add_argument('--cameras', action='store_true', help='also render the head
 add_launcher_args(parser)
 args = parser.parse_args()
 args.enable_cameras = args.cameras
-# Isaac Lab's recorder truncates an existing file when it opens it, so each run gets its own file named by its start.
+# Isaac Labの記録は、開いたファイルが既にあると中身を消すので、起動ごとに開始日時の名前で別のファイルにする。
 args.dataset = str(args.dataset_dir / f'{datetime.now():%Y%m%d-%H%M%S}.hdf5')
 
 import gymnasium as gym  # noqa: E402
@@ -65,12 +65,12 @@ class Leader:
         self.previous = None
 
     def read(self):
-        """Joint angles [rad] in URDF terms, or None when the servos did not all answer."""
+        """URDFの角度に直した関節角度[rad]。返事の無いサーボがあればNone。"""
         raw = self.bus.read_positions(self.ids)
         if raw is None:
             return None
         q = [(r - z) * STEP_RAD + a for r, z, a in zip(raw, self.zero_raw, self.zero_angle)]
-        # A servo reports one turn as 0-4095, so crossing the seam jumps a full turn; keep the angle continuous.
+        # サーボの値は1周すると最初に戻るので、そこを越えると1周分飛ぶ。角度が続くように直す。
         previous = self.previous or [0.0] * len(q)
         q = [p + math.remainder(x - p, 2 * math.pi) for x, p in zip(q, previous)]
         self.previous = q
@@ -93,10 +93,10 @@ LAST_VIEW = '前回'
 
 
 class Episodes:
-    """This dataset's saved episodes over all its runs, in recording order, numbered from 1 for listing and deleting."""
+    """このデータセットに保存したエピソードを、全部の起動の分まとめて記録順に並べ、一覧と削除のために1から番号を付ける。"""
 
     def __init__(self, files):
-        # The current run's files stay open in the recorder; the earlier runs are read from disk.
+        # 今回の起動のファイルは記録側が開いたままなのでそこから、前の起動の分はディスクから読む。
         self.files = files
         self.current = {True: Path(args.dataset), False: Path(args.dataset).with_name(f'{Path(args.dataset).stem}_failed.hdf5')}
 
@@ -116,7 +116,7 @@ class Episodes:
                     names = sorted(group, key=lambda n: int(n.split('_')[-1]))
                     rows += [(path, n, dict(group[n].attrs)) for n in names]
             except OSError:
-                # Another run still writing it, or one that was killed before writing anything.
+                # 別の起動がまだ書いているか、何も書かないうちに止められたファイル。
                 continue
         return rows
 
@@ -131,7 +131,7 @@ class Episodes:
 
 
 def floor_marker():
-    """A dot on the floor straight below the gripper and a line down to it, for the depth the viewer does not show."""
+    """グリッパーの真下の床に付ける点と、そこまでの線。画面では分からない奥行きをつかむために出す。"""
     red = sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.1, 0.1), emissive_color=(0.6, 0.0, 0.0))
     return VisualizationMarkers(VisualizationMarkersCfg(prim_path='/Visuals/gripper_below', markers={
         'dot': sim_utils.CylinderCfg(radius=0.008, height=0.001, visual_material=red),
@@ -140,7 +140,7 @@ def floor_marker():
 
 
 class ViewerCameras:
-    """Named viewpoints of the window, kept in a JSON file as eye and target points."""
+    """名前を付けた画面の視点。目の位置と見る点をJSONのファイルに保存する。"""
 
     def __init__(self, sim, path):
         self.sim, self.path = sim, path
@@ -183,7 +183,7 @@ def main():
         env_cfg.without_cameras()
     env_cfg.sim.device = args.device
     env_cfg.env_name = TASK_ID
-    # The recorder decides success itself; the success term would otherwise reset the episode on its first step.
+    # 成功かどうかは記録側で決める。成功の条件を残すと、最初のステップでエピソードがリセットされてしまう。
     success_term = _prepare_success_term(env_cfg)
     env_cfg.terminations.time_out = None
     record_successes(env_cfg, args.dataset, keep_failed=True)
@@ -232,7 +232,7 @@ def main():
 
         recording, last_saved, started_at = False, None, None
         lifted = 0
-        # Follow the leader from the start, as the real teleop does, so the arm can be brought over before recording.
+        # 実機の操作と同じく最初からリーダーに従い、記録を始める前にアームを寄せておけるようにする。
         target = start_episode()
         print(f'保存先 {args.dataset}\n指示文「{args.task}」 場面のメモ「{scene or "なし"}」', flush=True)
         status()

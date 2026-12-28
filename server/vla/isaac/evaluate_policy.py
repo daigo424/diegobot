@@ -1,10 +1,10 @@
-"""Run a trained policy closed-loop in the simulator and count the picks, through the same policy server the robot uses.
+"""学習したポリシーをシミュレーターで動かし、つかめた回数を数える。実機と同じポリシーサーバーを通す。
 
-Start the server first (LeRobot environment): python server/vla/policy_server.py <checkpoint>/pretrained_model
-then run this with the Isaac Lab environment, e.g.
+先にLeRobotの環境でサーバーを起動する: python server/vla/policy_server.py <checkpoint>/pretrained_model
+その後、Isaac Labの環境でこれを動かす。例:
     python server/vla/isaac/evaluate_policy.py --out data/vla/isaac/eval/smolvla_pick_block_v2 [--random 20] [--video]
-Like policy_runner on the robot, it sends the head and wrist images as JPEG and the six joint angles at 15 Hz and
-follows each returned action, limited to the joint ranges and a maximum joint speed.
+実機のpolicy_runnerと同じく、頭部・手首の画像をJPEGで、6つの関節角度と一緒に15Hzで送り、返ってきたアクションに従う。
+アクションは、関節の範囲と最大の速さに収める。
 """
 
 import argparse
@@ -35,7 +35,7 @@ parser.add_argument('--save_video', action='store_true', help='save each trial a
 add_launcher_args(parser)
 args = parser.parse_args()
 args.enable_cameras = True
-# make vla-sim-eval runs this from the Isaac Lab folder; read a relative --out from the repository root instead.
+# make vla-sim-evalはIsaac Labのフォルダで動かすため、相対パスの--outはリポジトリのルートから読む。
 if not args.out.is_absolute():
     args.out = Path(__file__).resolve().parents[3] / args.out
 
@@ -57,7 +57,7 @@ SUCCESS_STEPS = 15
 
 
 class PolicyClient:
-    """The policy server's protocol: length-prefixed JSON header followed by the JPEG images."""
+    """ポリシーサーバーとのやり取り。長さを先頭に付けたJSONのヘッダーの後に、JPEGの画像を送る。"""
 
     def __init__(self, host, port):
         self.sock = socket.create_connection((host, port))

@@ -1,10 +1,9 @@
-"""Work out where the block was in each real episode from the arm's joint angles at the moment it was grasped.
+"""実機のエピソードごとに、つかんだ瞬間のアームの関節角度から、積み木があった位置を求める。
 
-The real recordings keep only joint angles and images, so the block pose is taken as the pose between the closed
-fingertips (URDF forward kinematics) at the grasp. Writes a JSON with each episode's block pose, joint trajectory
-leader angles and grasp frame, plus the first head camera frame and the wrist camera frame at the grasp as PNG for comparing
-against a simulated render.
-Run with the LeRobot Python environment, e.g.
+実機の記録には関節角度と画像しか無いため、つかんだときに閉じた指先の間を積み木の位置とする(URDFの順運動学で計算)。
+エピソードごとの積み木の位置・関節の軌道・リーダーの角度・つかんだコマをJSONに書き、シミュレーターの画像と比べるために、
+頭部カメラの最初のコマと、つかんだときの手首カメラのコマをPNGで保存する。
+LeRobotのPython環境で動かす。例:
     python server/vla/isaac/estimate_block_poses.py data/vla/lerobot/pick_block_v2 data/vla/isaac/replay/pick_block_v2
 """
 import argparse
@@ -19,8 +18,8 @@ from scipy.spatial.transform import Rotation
 
 URDF = Path(__file__).resolve().parent / 'robot.urdf'
 JOINTS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper']
-# Block centre in gripper_frame_link: midway between the fixed and moving fingertips, which close along x and reach
-# the frame's origin plane; the block's half height lies back towards the wrist (-z).
+# gripper_frame_linkから見た積み木の中心。固定側と可動側の指先の真ん中で、指はx軸に沿って閉じ、指先はこの座標系の
+# 原点の面に届く。積み木の高さの半分だけ、手首の方(-z)へ戻った所になる。
 BLOCK_IN_GRIPPER = np.array([-0.016, 0.0, -0.015])
 BLOCK_HALF_HEIGHT = 0.015
 LIFT = 0.03
@@ -49,7 +48,7 @@ class Kinematics:
 
 
 def find_grasp(z, grip):
-    """Frame the jaw settled on the block before the lift, and how many times the jaw closed and opened again."""
+    """持ち上げる前に指が積み木で止まったコマと、閉じた後にまた開いた回数。"""
     low = int(np.argmin(z))
     lifted = next((i for i in range(low, len(z)) if z[i] > z[low] + LIFT), None)
     if lifted is None:
@@ -58,7 +57,7 @@ def find_grasp(z, grip):
     start = lifted
     while start > 0 and abs(grip[start - 1] - held) < SETTLED:
         start -= 1
-    # Opening again after closing below the held angle means the operator let go and grasped again.
+    # つかんだ角度まで閉じた後にまた開いていれば、操作した人が放してつかみ直したとみなす。
     regrasps, closed = 0, False
     for g in grip[:lifted]:
         if g < held + SETTLED:
@@ -93,7 +92,7 @@ def main():
         if grasp is not None:
             tip = tips[grasp]
             centre = tip[:3, :3] @ BLOCK_IN_GRIPPER + tip[:3, 3]
-            # The jaws squeeze the block's short side, so its long side (block x) runs along the fingertip y axis.
+            # 指は積み木の短い辺を挟むので、長い辺(積み木のx軸)は指先のy軸の向きになる。
             long_side = tip[:3, 1]
             yaw = float(np.arctan2(long_side[1], long_side[0]))
             yaw = (yaw + np.pi / 2) % np.pi - np.pi / 2

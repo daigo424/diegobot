@@ -1,7 +1,7 @@
-"""Merge the HDF5 files of several recording runs into one dataset, in the given order, numbering the episodes again.
+"""何回かに分けて記録したHDF5のファイルを、渡した順に1つのデータセットへまとめ、エピソードの番号を付け直す。
 
-Unlike Isaac Lab's merge_hdf5_datasets.py, runs that saved no episode, and files that cannot be read (a run killed
-before writing anything), are skipped instead of breaking the merge.
+Isaac Labのmerge_hdf5_datasets.pyと違い、エピソードが1つも無いファイルや、読めないファイル(何も書かないうちに
+止められたもの)があっても、失敗せずに飛ばす。
     python server/vla/isaac/merge_sessions.py <out.hdf5> <run.hdf5>...
 """
 import sys
@@ -22,10 +22,10 @@ def main():
                 print(f'skipped {path}: {error}')
                 continue
             with src:
-                # format_version tells Isaac Lab the quaternions are xyzw; without it they are read as legacy wxyz.
+                # format_versionは、クォータニオンがxyzwの順だとIsaac Labに伝える。無いと、古いwxyzの順として読まれる。
                 for key, value in src.attrs.items():
                     dst.attrs.setdefault(key, value)
-                # A run's env_args gain the simulation settings only when it exports an episode: take the first such run's.
+                # env_argsにシミュレーションの設定が入るのは、エピソードを書き出したときだけなので、そのようなファイルの最初のものを使う。
                 args_from_episodes = len(src['data']) > 0
                 if 'env_args' in src['data'].attrs and ('env_args' not in data.attrs or (args_from_episodes and not have_full_args)):
                     data.attrs['env_args'] = src['data'].attrs['env_args']

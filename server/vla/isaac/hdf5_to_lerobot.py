@@ -1,7 +1,6 @@
-"""Convert episodes generated in Isaac Lab (with the head and wrist images) into a LeRobot dataset shaped like the
-real recordings, so both can be trained on together.
+"""Isaac Labで作ったエピソード(頭部・手首カメラの画像付き)を、実機の記録と同じ形のLeRobotのデータセットに変換する。
 
-Run with the LeRobot Python environment, e.g.
+実機の記録と合わせて学習できるようにするため。LeRobotのPython環境で動かす。例:
     python server/vla/isaac/hdf5_to_lerobot.py data/vla/isaac/demos/pick_block_mimic.hdf5 \
         data/vla/lerobot/pick_block_sim_mimic [--task "Pick up the block"]
 """

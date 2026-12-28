@@ -1,7 +1,7 @@
-"""Isaac Lab Mimic environment of the pick-block task: end-effector poses to and from joint-angle actions.
+"""積み木をつかむ課題のIsaac Lab Mimicの環境。手先の姿勢と、関節角度のアクションを相互に変換する。
 
-A 5-joint arm cannot reach every 6-D pose, so the inverse kinematics is a damped least-squares fit that favours the
-fingertip position. Import only after the simulation app has started.
+5関節のアームは、位置と向きの全部を自由には決められない。そのため逆運動学は、指先の位置を優先する減衰最小二乗法で
+近い姿勢を求める。シミュレーターのアプリが起動してからimportする。
 """
 
 import os
@@ -18,14 +18,14 @@ from pick_block_mimic import EEF  # noqa: E402
 
 URDF = Path(__file__).resolve().parent / 'robot.urdf'
 ARM = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll']
-# Trading 1 rad of orientation for 5 cm keeps the fingertips on target when the full pose is out of reach.
+# 向きのずれを位置のずれより軽く扱い、姿勢の全部には届かないときも、指先の位置は目標に合うようにする。
 ORIENTATION_WEIGHT = 0.05
 IK_ITERATIONS = 30
 IK_DAMPING = 0.01
 
 
 def rpy_matrix(r, p, y):
-    """URDF roll-pitch-yaw: rotations about the fixed x, y, then z axes."""
+    """URDFのロール・ピッチ・ヨー。固定したx軸、y軸、z軸の順に回す。"""
     def turn(angle, i, j):
         m = torch.eye(3)
         c, s = torch.cos(torch.tensor(angle)), torch.sin(torch.tensor(angle))
@@ -35,7 +35,7 @@ def rpy_matrix(r, p, y):
 
 
 class ArmKinematics:
-    """Forward and inverse kinematics from base_footprint to gripper_frame_link, parsed from the URDF."""
+    """base_footprintからgripper_frame_linkまでの順運動学と逆運動学。関節のつながりはURDFから読む。"""
 
     def __init__(self, urdf, device):
         joints = {j.find('child').get('link'): j for j in ET.parse(urdf).getroot().findall('joint')}
@@ -61,7 +61,7 @@ class ArmKinematics:
                     [float(limit.get('lower')), float(limit.get('upper'))])
 
     def forward(self, q):
-        """(N, 5) joint angles -> (N, 4, 4) gripper_frame_link poses in base_footprint."""
+        """関節角度(N, 5)から、base_footprintでのgripper_frame_linkの姿勢(N, 4, 4)を求める。"""
         pose = torch.eye(4, device=q.device).repeat(len(q), 1, 1)
         for origin, index, axis in self.steps:
             pose = pose @ origin
@@ -79,7 +79,7 @@ class ArmKinematics:
         return torch.cat([pos, ORIENTATION_WEIGHT * rot], dim=1)
 
     def inverse(self, target, seed):
-        """Joint angles that bring the fingertips to ``target`` (N, 4, 4), starting from ``seed`` (N, 5)."""
+        """指先を`target`(N, 4, 4)へ動かす関節角度を、`seed`(N, 5)から始めて求める。"""
         q = seed.clone()
         eye = torch.eye(6, device=q.device)
         for _ in range(IK_ITERATIONS):

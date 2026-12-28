@@ -1,9 +1,9 @@
-"""Record block picks done by the real robot's planned top-down grasp, with the head and wrist images.
+"""実機と同じ、計算で決めた真上からのつかみ方で積み木をつかみ、頭部・手首カメラの画像と一緒に記録する。
 
-The motion mirrors amr_manipulation's manipulator: open the gripper, move above the block (a smooth joint-space move
-here, MoveIt on the robot), go straight down at the same speed, close, lift straight up. The grasp uses the robot's
-own top-down IK and wrist-roll rule, so the same motions can later be recorded on the real robot. Episodes start at
-the policy's home pose and are saved only when the block ends up lifted. Run with the Isaac Lab Python environment, e.g.
+動きはamr_manipulationのmanipulatorに合わせる: 指を開く→積み木の上へ動く(実機はMoveIt、ここでは関節をなめらかに動かす)
+→同じ速さで真下へ下ろす→閉じる→真上へ持ち上げる。真下向きのIKと手首のひねりの決め方も実機のものを使うので、
+同じ動きを後で実機でも記録できる。エピソードはポリシーの始めの姿勢から始め、積み木が持ち上がったものだけを保存する。
+Isaac LabのPython環境で動かす。例:
     DIEGOBOT_LIGHT=600 python server/vla/isaac/generate_planned.py --dataset data/vla/isaac/demos/pick_block_planned.hdf5 \
         --num_demos 50 --num_envs 4
 """
@@ -43,10 +43,9 @@ from pick_block_mimic import PickBlockMimicEnvCfg, PickBlockMimicVisualEnvCfg  #
 
 URDF = Path(__file__).resolve().parent / 'robot.urdf'
 MANIPULATOR = REPO / 'edge/workspace/src/amr_manipulation/config/manipulator.yaml'
-# Range the block centre is drawn from (base_footprint and base_link share x and y); poses the grasp cannot
-# reach are drawn again.
+# 積み木の中心を選ぶ範囲(base_footprintとbase_linkはx・yが同じ)。つかめない位置なら選び直す。
 BLOCK_X, BLOCK_Y = (0.10, 0.22), (0.04, 0.16)
-# Joint speed of the move above the block; MoveIt plans it on the robot.
+# 積み木の上へ動くときの関節の速さ。実機ではMoveItが計画する。
 MOVE_SPEED = 1.0
 
 
@@ -58,13 +57,13 @@ def manipulator_params():
 class Planner:
     def __init__(self, params, step_dt, rng):
         self.p, self.dt, self.rng = params, step_dt, rng
-        # Positions are in base_link, as on the robot; the floor is at floor_z there.
+        # 位置は実機と同じくbase_linkで表す。そこでの床の高さがfloor_z。
         self.ik = TopDownIK(URDF.read_text(), 'base_link', params.get('tip_link', 'gripper_frame_link'),
                             'wrist_roll', tcp_offset=params['tcp_offset'])
         self.home = dict(zip(ARM_JOINTS, HOME_JOINTS))
 
     def roll_across(self, q, yaw):
-        """The manipulator's rule: turn the wrist so the jaws close across the block's short side."""
+        """manipulatorと同じ決め方。指が積み木の短い辺を挟むように手首をひねる。"""
         x = self.ik.fk(q)[:2, 0]
         delta = (yaw + np.pi / 2 - np.arctan2(x[1], x[0]) + np.pi / 2) % np.pi - np.pi / 2
         lo, hi = self.ik.lower['wrist_roll'], self.ik.upper['wrist_roll']
@@ -76,7 +75,7 @@ class Planner:
         return self.ik.solve(xyz, roll, [seed, self.home])
 
     def plan(self, block):
-        """Joint targets (steps, 6) for one pick of the block at (x, y, yaw), or None when out of reach."""
+        """(x, y, yaw)の積み木を1回つかむ関節の目標の並び(ステップ数, 6)。届かなければNone。"""
         x, y, yaw = block
         grasp_z = max(BLOCK_SIZE[2] + self.p['floor_z'] - self.p['grasp_depth'], self.p['min_tool_z'])
         q = self.solve((x, y, grasp_z), self.p['grasp_roll'], self.home)
@@ -97,7 +96,7 @@ class Planner:
             a0, a1 = arm(q0), arm(q1)
             n = max(2, round(max(np.abs(a1 - a0).max() / MOVE_SPEED, 1.0) / self.dt))
             for s in np.linspace(0.0, 1.0, n)[1:]:
-                s = s * s * s * (10 - 15 * s + 6 * s * s)  # minimum-jerk profile
+                s = s * s * s * (10 - 15 * s + 6 * s * s)  # 加速度の変化が最も少ない、なめらかな進み方
                 rows.append(np.append(a0 + (a1 - a0) * s, g0 + (g1 - g0) * s))
 
         def straight(q0, z0, z1, gripper):
@@ -119,7 +118,7 @@ class Planner:
         return np.array(rows, dtype=np.float32)
 
     def sample(self):
-        """A block pose the grasp reaches, and its plan."""
+        """つかめる積み木の位置と、そのつかみ方。"""
         while True:
             block = (self.rng.uniform(*BLOCK_X), self.rng.uniform(*BLOCK_Y), self.rng.uniform(-np.pi / 2, np.pi / 2))
             plan = self.plan(block)
@@ -157,7 +156,7 @@ def main():
                 lifted = success_term.func(env, **success_term.params)
                 for i in range(env.num_envs):
                     if terminated[i]:
-                        # The block fell off and the env was reset with the same block: plan it again.
+                        # 積み木が落ちて、同じ積み木の位置で環境がリセットされたので、最初からやり直す。
                         steps[i] = 0
                         continue
                     if steps[i] < len(plans[i]):

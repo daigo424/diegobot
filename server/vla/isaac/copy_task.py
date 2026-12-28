@@ -1,4 +1,4 @@
-"""Copy the instruction kept on recorded episodes onto a dataset Mimic generated from them (its episodes lose it).
+"""記録したエピソードに付いている指示文を、Mimicがそこから作ったデータセットへ写す(Mimicが作ると指示文が消えるため)。
 
     python server/vla/isaac/copy_task.py <recorded.hdf5> <generated.hdf5>
 """

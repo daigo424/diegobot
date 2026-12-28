@@ -1,7 +1,7 @@
-"""Replay episodes from an Isaac Lab HDF5 dataset with the cameras on and save head | wrist videos to look at.
+"""Isaac LabのHDF5のデータセットのエピソードをカメラ付きで再生し、頭部|手首の画像を並べた動画を、目で見るために保存する。
 
-Add ``--viz kit --realtime`` to watch the replay in the simulator window. Run with the Isaac Lab Python environment,
-e.g. (``make vla-sim-replay`` wraps this)
+`--viz kit --realtime`を足すと、シミュレーターの画面で再生を見られる。Isaac LabのPython環境で動かす。
+例(`make vla-sim-replay`でも動かせる):
     python server/vla/isaac/render_demos.py data/vla/isaac/demos/pick_block_v2_generated_test.hdf5 \
         --out data/vla/isaac/videos --demos demo_0 demo_1
 """

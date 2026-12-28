@@ -1,6 +1,6 @@
-"""Isaac Lab scene pieces of diegobot at its workplace, with the head and wrist cameras placed as on the real robot.
+"""Isaac Labの場面の部品。作業場所に置いたdiegobotで、頭部・手首カメラは実機と同じ位置に付ける。
 
-Import only after the simulation app has started (``launch_simulation``).
+シミュレーターのアプリが起動してから(`launch_simulation`の後に)importする。
 """
 
 import math
@@ -15,34 +15,33 @@ from isaaclab.sensors import CameraCfg
 from isaaclab.utils import configclass
 
 ARM_JOINTS = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper']
-# The converter keeps every URDF link as a nested prim, so links are given by their full path.
+# 変換ツールはURDFのリンクを入れ子のprimのまま残すため、リンクは全部のパスで指定する。
 BASE = '{ENV_REGEX_NS}/Robot/Geometry/base_footprint/base_link'
 GRIPPER_LINK = (f'{BASE}/arm_mount_link/arm_base_link/shoulder_link/upper_arm_link/lower_arm_link/wrist_link/'
                 'gripper_link')
 HEAD_CAMERA_LINK = f'{BASE}/head_base_link/head_pan_link/head_tilt_link/head_camera_link'
 WRIST_CAMERA_LINK = f'{GRIPPER_LINK}/arm_camera_mount_link/hp60c_link/hp60c_calib_link/hp60c_upright_link'
-# Head pose the episodes are recorded and run with (make vla-collect-manual, policy_runner).
+# 記録するときも動かすときも使う、頭部の向き(make vla-collect-manual・policy_runnerと同じ)。
 HEAD_PAN = -0.077
 HEAD_TILT = -0.86
-# Arm pose the real episodes start from (the policy runner's home pose).
+# 実機のエピソードが始まるアームの姿勢(policy_runnerの始めの姿勢)。
 HOME_JOINTS = (0.0, -1.6, 1.33, 1.39, -1.46, 0.0)
 BLOCK_SIZE = (0.06, 0.03, 0.03)
 
-# Real-robot looks by mesh, each (linear colour, roughness, specular colour level): the printed SO-101 parts are white,
-# the plates mounting the arm and the head to the chassis ivory, the printed head arm and the arm's driver board
-# plate orange, the wrist camera silver, the rest (servos, chassis, head camera) black.
+# 実機に合わせた、メッシュごとの見た目(線形RGBの色、粗さ、鏡面反射の強さ)。SO-101の印刷部品は白、アームと頭部を車体に
+# 付ける板はアイボリー、頭部アームとアームのドライバー基板の板はオレンジ、手首カメラは銀、残り(サーボ・車体・頭部カメラ)は黒。
 LOOKS = {
     'arm_white': ((0.82, 0.82, 0.80), 0.9, 0.02),
-    # Ivory mounting plates; linear RGB of about sRGB (238, 231, 216).
+    # アイボリーの取り付け板。sRGBの(238, 231, 216)あたりを線形RGBに直した値。
     'ivory': ((0.85, 0.80, 0.69), 0.9, 0.02),
-    # Bambu Lab PLA Tough+ Orange (12301), sRGB #DC3A27 in linear RGB.
+    # Bambu LabのPLA Tough+ Orange(12301)。sRGBの#DC3A27を線形RGBに直した値。
     'orange': ((0.716, 0.042, 0.020), 0.6, 0.04),
-    # Brushed-metal look of the wrist camera's casing: grey base with a strong, slightly blurred reflection.
+    # 手首カメラの外装の、つや消し金属の見た目。灰色の地に、少しぼけた強い反射を付ける。
     'silver': ((0.40, 0.40, 0.41), 0.35, 0.55),
-    # Slightly glossy like the real plastic, so edges and screw heads show instead of a flat silhouette.
+    # 実物の樹脂のように少しつやを付ける。つやが無いと、縁やねじの頭が見えず、のっぺりした影になる。
     'part_black': ((0.02, 0.02, 0.02), 0.35, 0.06),
 }
-# Linear RGB of the real block's blue.
+# 実物の積み木の青(線形RGB)。
 BLOCK_BLUE = (0.012, 0.12, 0.70)
 
 
@@ -50,8 +49,8 @@ def yaw_quat(yaw):
     return (0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2))
 
 
-# Real cameras by scene entity: URDF link, prim name, colour intrinsics (fx, fy, cx, cy) from camera_info, image size,
-# and the drivers' static TF from the link to the colour optical frame.
+# 場面での名前ごとの実機のカメラ: URDFのリンク、primの名前、camera_infoのカラーの内部パラメータ(fx, fy, cx, cy)、
+# 画像の大きさ、ドライバーが出すリンク→カラーの光学フレームの固定TF。
 CAMERAS = {
     'head_camera': (HEAD_CAMERA_LINK, 'head_cam', (406.371, 406.475, 419.607, 237.234), (848, 480),
                     (0.0, -0.024, 0.0), (0.5, -0.5, 0.5, -0.5)),
@@ -61,10 +60,10 @@ CAMERAS = {
 
 
 def render_window(intrinsics, size):
-    """Rendered size and crop offset that put the real principal point where it is in the real image.
+    """実機の画像と同じ所に光軸の中心(主点)が来るようにする、描く画像の大きさと切り出す位置。
 
-    Omniverse cameras always look through the image centre, so a larger image centred on the principal point is
-    rendered and the real-sized window is cut from it (the remaining offset is under half a pixel).
+    Omniverseのカメラは必ず画像の真ん中を光軸が通る。そのため、主点が真ん中になる大きめの画像を描き、
+    そこから実機と同じ大きさを切り出す(残るずれは1画素より小さい)。
     """
     (_, _, cx, cy), (w, h) = intrinsics, size
     rw, rh = math.ceil(2 * max(cx, w - cx)), math.ceil(2 * max(cy, h - cy))
@@ -90,7 +89,7 @@ def camera(name):
 
 
 def camera_rgb(scene, name):
-    """(num_envs, H, W, 3) uint8 image of the real camera's size and principal point."""
+    """実機のカメラと同じ大きさ・主点の画像。(num_envs, H, W, 3)のuint8。"""
     (w, h), ((ox, oy)) = CAMERAS[name][3], render_window(CAMERAS[name][2], CAMERAS[name][3])[1]
     return scene[name].data.output['rgb'].torch[:, oy:oy + h, ox:ox + w, :3]
 
@@ -111,7 +110,7 @@ def robot_cfg(usd, joints=HOME_JOINTS):
             joint_pos={**dict(zip(ARM_JOINTS, joints)), 'head_pan': HEAD_PAN, 'head_tilt': HEAD_TILT, 'wheel_.*': 0.0}),
         actuators={
             'arm': ImplicitActuatorCfg(joint_names_expr=ARM_JOINTS, stiffness=400.0, damping=20.0),
-            # The head only holds a fixed pose; a softer drive lets it sag and shifts the head camera view.
+            # 頭部は決まった姿勢を保つだけ。駆動を弱くすると重さで下がり、頭部カメラの写る範囲がずれる。
             'head': ImplicitActuatorCfg(joint_names_expr=['head_pan', 'head_tilt'], stiffness=5000.0, damping=100.0),
             'wheels': ImplicitActuatorCfg(joint_names_expr=['wheel_.*'], stiffness=0.0, damping=10.0),
         },
@@ -134,13 +133,13 @@ def block_cfg(x=0.25, y=0.10, yaw=0.0, ghost=False):
 
 @configclass
 class DiegobotSceneCfg(InteractiveSceneCfg):
-    """Robot, block and cameras; ``robot`` has to be filled in with :func:`robot_cfg`."""
+    """ロボット・積み木・カメラ。`robot`は`robot_cfg`で作って入れる。"""
 
-    # The ground plane only collides; the floor look comes from the textured mesh made by Floor.
+    # この地面は当たり判定だけに使う。床の見た目は、Floorが作る画像付きのメッシュで出す。
     ground = AssetBaseCfg(prim_path='/World/ground', spawn=sim_utils.GroundPlaneCfg(visible=False))
     dome_light = AssetBaseCfg(prim_path='/World/dome_light',
                               spawn=sim_utils.DomeLightCfg(intensity=600.0, color=(1.0, 0.97, 0.92)))
-    # Ceiling light: a directional light from above and slightly in front gives the shading the dome light lacks.
+    # 天井の照明。真上より少し前からの平行な光で、ドームライトだけでは出ない陰影を付ける。
     ceiling_light = AssetBaseCfg(prim_path='/World/ceiling_light',
                                  spawn=sim_utils.DistantLightCfg(intensity=0.0, angle=20.0, color=(1.0, 0.97, 0.92)),
                                  init_state=AssetBaseCfg.InitialStateCfg(rot=(0.0, 0.2588, 0.0, 0.9659)))
@@ -151,7 +150,7 @@ class DiegobotSceneCfg(InteractiveSceneCfg):
 
 
 class Floor:
-    """Textured square floor at z=0 whose image, rotation and repeat length can be changed while running."""
+    """z=0に置く、画像を貼った四角い床。画像・回転・模様の大きさを、動かしている間に変えられる。"""
 
     def __init__(self, stage, path, texture, tile, yaw=0.0, size=6.0):
         from pxr import Sdf, UsdGeom, UsdShade
@@ -184,7 +183,7 @@ class Floor:
         self.set(texture, tile, yaw)
 
     def set(self, texture, tile, yaw):
-        """``tile``: floor length one texture image covers [m]; ``yaw``: rotation of the pattern [rad]."""
+        """`tile`は画像1枚分が床で占める長さ[m]、`yaw`は模様の回転[rad]。"""
         from pxr import Gf, UsdGeom
 
         n = self.size / tile
@@ -208,7 +207,7 @@ def make_looks(stage):
     for name, (color, roughness, specular) in LOOKS.items():
         sim_utils.spawn_preview_surface(f'/World/Looks/{name}',
                                         sim_utils.PreviewSurfaceCfg(diffuse_color=color, roughness=roughness))
-        # The default dielectric reflection adds a grey sheen that turns black parts mid-grey under the dome light.
+        # 既定の反射のままだと、ドームライトの下で灰色のてかりが付き、黒い部品が灰色に見える。
         shader = UsdShade.Shader(stage.GetPrimAtPath(f'/World/Looks/{name}/Shader'))
         shader.CreateInput('useSpecularWorkflow', Sdf.ValueTypeNames.Int).Set(1)
         shader.CreateInput('specularColor', Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(specular, specular, specular))
@@ -222,7 +221,7 @@ ORANGE_MESHES = ('base', 'pan_base_linker', 'pan_arm_bottom', 'pan_arm_pillar', 
 
 
 def look_of(mesh_holder):
-    # The converter appends _1, _2 ... when one link uses the same mesh twice.
+    # 同じリンクで同じメッシュを2回使うと、変換ツールが名前の後ろに_1、_2…を付ける。
     name = re.sub(r'_\d+$', '', mesh_holder)
     if name in IVORY_MESHES:
         return 'ivory'
@@ -241,21 +240,21 @@ def paint_robot(stage, robot_path):
     import isaaclab.sim.utils.prims as prim_utils
     from pxr import Usd
 
-    # Each URDF visual becomes an Xform named after its mesh file under the link Xform that owns it.
+    # URDFのvisualはそれぞれ、持ち主のリンクのXformの下に、メッシュのファイル名が付いたXformになる。
     for prim in list(Usd.PrimRange(stage.GetPrimAtPath(f'{robot_path}/Geometry'))):
         mesh_holder = prim.GetName()
         if prim.GetTypeName() != 'Xform' or mesh_holder.endswith('_link') or mesh_holder == 'base_footprint':
             continue
-        # Visuals are instanceable references whose meshes carry their own URDF colours; un-instance to override.
+        # visualは共有された参照(インスタンス)で、メッシュがURDFの色を持っている。色を上書きできるよう共有をやめる。
         prim.SetInstanceable(False)
         look = look_of(mesh_holder)
         prim_utils.bind_visual_material(prim.GetPath(), f'/World/Looks/{look}', stage=stage)
 
 
 def dress_scene(stage, num_envs, texture, tile, yaw, floor_size=6.0):
-    """Real-robot colours and a textured floor under each env; the robot USD and the ground plane alone look different.
+    """実機に合わせた色をロボットに塗り、環境ごとに画像を貼った床を敷く。ロボットのUSDと地面だけでは、実機と見た目が違うため。
 
-    Returns the floors, one per env, so their look can be changed per episode.
+    エピソードごとに床の見た目を変えられるよう、環境ごとの床を並べて返す。
     """
     make_looks(stage)
     floors = []
@@ -266,7 +265,7 @@ def dress_scene(stage, num_envs, texture, tile, yaw, floor_size=6.0):
 
 
 def block_shader(stage, env_index):
-    """UsdPreviewSurface of the block in one env, to recolour that env's block only."""
+    """1つの環境の積み木のUsdPreviewSurface。その環境の積み木だけ色を変えるために使う。"""
     from pxr import Usd, UsdShade
 
     for prim in Usd.PrimRange(stage.GetPrimAtPath(f'/World/envs/env_{env_index}/Block')):

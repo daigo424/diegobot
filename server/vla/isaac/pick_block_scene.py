@@ -1,6 +1,6 @@
-"""Isaac Lab scene of diegobot picking a block, with the head and wrist cameras placed as on the real robot.
+"""diegobotが積み木をつかむIsaac Labの場面を描く。頭部・手首カメラは実機と同じ位置に付ける。
 
-Run with the Isaac Lab Python environment, e.g.
+Isaac LabのPython環境で動かす。例:
     python server/vla/isaac/pick_block_scene.py --usd data/vla/isaac/diegobot/diegobot.usd/robot/robot.usda \
         --out data/vla/isaac/render_check
 """

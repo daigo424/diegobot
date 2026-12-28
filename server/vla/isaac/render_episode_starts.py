@@ -1,9 +1,9 @@
-"""Render the head camera at the start of each real episode, with the block where estimate_block_poses.py put it.
+"""実機のエピソードの始まりの頭部カメラの画像を、estimate_block_poses.pyが求めた位置に積み木を置いて描く。
 
-With --wrist, also render the wrist camera at the grasp frame next to the real one.
+--wristを付けると、つかんだコマの手首カメラの画像も描き、実機のものと並べる。
 
-Saves the render next to the real first frame and a side-by-side image (real | simulated | blend) per episode, to
-check the estimated block poses by eye. Run with the Isaac Lab Python environment, e.g.
+描いた画像と、並べた画像(実機|シミュレーター|重ねたもの)をエピソードごとに保存し、求めた積み木の位置が
+合っているかを目で確かめる。Isaac LabのPython環境で動かす。例:
     python server/vla/isaac/render_episode_starts.py data/vla/isaac/replay/pick_block_v2
 """
 
@@ -51,7 +51,7 @@ def main():
         sim = sim_utils.SimulationContext(sim_cfg)
         scene_cfg = DiegobotSceneCfg(num_envs=1, env_spacing=2.0)
         scene_cfg.robot = robot_cfg(ROBOT_USD)
-        # Kinematic so the arm passing through it while jumping between poses cannot knock it away.
+        # 積み木を物理で動かない物にする。姿勢を切り替えるときにアームが通り抜けても、はじき飛ばされない。
         scene_cfg.block = block_cfg(ghost=True)
         if not args.wrist:
             scene_cfg.wrist_camera = None
@@ -66,7 +66,7 @@ def main():
         sim.reset()
         robot, block = scene['robot'], scene['block']
         ids = robot.find_joints(ARM_JOINTS, preserve_order=True)[0]
-        # Without targets the head drives towards 0 and looks at the horizon instead of the recording tilt.
+        # 目標を入れないと、頭部は0の角度へ動き、記録のときの下向きではなく正面を向いてしまう。
         head = robot.data.default_joint_pos.torch.clone()
         head_ids = robot.find_joints(['head_pan', 'head_tilt'], preserve_order=True)[0]
         head[:, head_ids] += torch.tensor(args.head_offset, device=sim.device)

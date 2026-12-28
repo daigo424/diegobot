@@ -1,9 +1,9 @@
-"""Replay the real episodes in the pick-block task and save the ones that also lift the block in simulation.
+"""実機のエピソードを積み木をつかむ課題で再生し、シミュレーターでも持ち上がったものを保存する。
 
-Each episode starts with the block where estimate_block_poses.py put it and the arm at the first recorded angles.
-The arm follows the recorded follower angles; the gripper follows the leader, since the follower only reports
-where the jaw stopped against the block and aiming there would barely squeeze it. The saved HDF5 is the
-source dataset for Isaac Lab Mimic. Run with the Isaac Lab Python environment, e.g.
+各エピソードは、estimate_block_poses.pyが求めた位置に積み木を置き、アームを記録の最初の角度にして始める。
+アームは記録したフォロワーの角度に従い、グリッパーはリーダーの角度に従う。フォロワーの角度は指が積み木に当たって
+止まった所なので、そこを目標にしても、ほとんど挟む力が出ないため。保存したHDF5はIsaac Lab Mimicの元のデータになる。
+Isaac LabのPython環境で動かす。例:
     python server/vla/isaac/replay_episodes.py data/vla/isaac/replay/pick_block_v2 \
         --dataset data/vla/isaac/demos/pick_block_v2_replay.hdf5
 """
@@ -37,7 +37,7 @@ from pick_block_env import (  # noqa: E402
 
 
 def resample(frames, fps, rate):
-    """Linearly interpolate the recorded frames to the control rate."""
+    """記録したコマを直線で補間し、制御の周期に合わせる。"""
     frames = np.asarray(frames)
     t = np.arange(len(frames)) / fps
     tq = np.arange(0.0, t[-1] + 1e-9, 1.0 / rate)

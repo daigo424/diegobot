@@ -1,8 +1,8 @@
-"""Isaac Lab Mimic configuration of the pick-block task; the environment class is in pick_block_mimic_env.py.
+"""積み木をつかむ課題の、Isaac Lab Mimicの設定。環境のクラスはpick_block_mimic_env.pyにある。
 
-Actions stay as absolute joint angles, like the real recordings, so the replayed source episodes behave exactly as
-recorded; Mimic's end-effector poses are converted to and from joint angles with the URDF's kinematics.
-Importable without the simulation app, as Isaac Lab loads task configs before starting it.
+アクションは実機の記録と同じ絶対の関節角度のままにし、元のエピソードを再生すると記録したとおりに動くようにする。
+Mimicが使う手先の姿勢とは、URDFの運動学で相互に変換する。
+Isaac Labはシミュレーターのアプリを起動する前に課題の設定を読むので、アプリ無しでもimportできるようにしている。
 """
 
 import os
@@ -26,13 +26,13 @@ class PickBlockMimicEnvCfg(PickBlockEnvCfg, MimicEnvCfg):
 
     def __post_init__(self):
         super().__post_init__()
-        # State-only for now: annotation and generation do not need the cameras, which slow every step.
+        # 今は状態だけを使う。注釈付けと生成にカメラは要らず、あると毎ステップ遅くなる。
         self.without_cameras()
         self.datagen_config.name = 'pick_block'
         self.datagen_config.generation_guarantee = True
         self.datagen_config.generation_keep_failed = False
         self.datagen_config.generation_num_trials = 10
-        # Approach and lift come from the same source episode, so the grasp is carried out the way it was shown.
+        # 近づく所と持ち上げる所を同じ元のエピソードから取り、つかみ方を見本のとおりにする。
         self.datagen_config.generation_select_src_per_subtask = False
         self.datagen_config.generation_transform_first_robot_pose = False
         self.datagen_config.generation_interpolate_from_last_target_pose = True
@@ -41,7 +41,7 @@ class PickBlockMimicEnvCfg(PickBlockEnvCfg, MimicEnvCfg):
                       selection_strategy_kwargs={'nn_k': 3}, action_noise=0.003, num_interpolation_steps=5,
                       num_fixed_steps=0, apply_noise_during_interpolation=False)
         self.subtask_configs[EEF] = [
-            # The grasp signal turns on while the jaw is still closing; carry on until it has closed.
+            # つかんだ信号は指が閉じている途中で出るので、閉じきるまで続ける。
             SubTaskConfig(subtask_term_signal='grasp', subtask_term_offset_range=(10, 15),
                           description='Approach and grasp the block', **common),
             SubTaskConfig(subtask_term_signal=None, subtask_term_offset_range=(0, 0),
@@ -51,23 +51,25 @@ class PickBlockMimicEnvCfg(PickBlockEnvCfg, MimicEnvCfg):
 
 @configclass
 class PickBlockMimicVisualEnvCfg(PickBlockMimicEnvCfg):
-    """Generation with the head and wrist images recorded every step and the look varied per episode.
+    """頭部・手首カメラの画像を毎ステップ記録し、見た目をエピソードごとに変えながら生成する。
 
-    The images are recorded while generating, not by replaying later: a replay in a different number of envs runs
-    the physics slightly differently and marginal grasps then fail. DIEGOBOT_LIGHT sets the dome light intensity
-    of one generation run, as the light is shared by all envs.
+    画像は後で再生して付けず、生成しながら記録する。環境の数が違うと物理の計算が少し変わり、ぎりぎりでつかめたものが
+    再生では失敗するため。照明は全部の環境で共通なので、1回の生成の明るさをDIEGOBOT_LIGHTで決める。
     """
 
     def __post_init__(self):
         super().__post_init__()
         self.scene.head_camera = head_camera()
         self.scene.wrist_camera = wrist_camera()
-        # Without a render after each reset, the first image of an episode is the last one of the previous episode.
+        # リセットのたびに描き直さないと、エピソードの最初の画像が、前のエピソードの最後の画像になる。
         self.rerender_on_reset = True
-        # Each env's floor is as wide as the env spacing; the head camera sees the edge of a narrower one.
+        # 床の広さは環境の間隔と同じ。狭いと、床の端が頭部カメラに写る。
         self.scene.env_spacing = 4.0
+        # 頭部カメラのカラー画像。VLAの学習データの入力になる。
         self.observations.policy.head_rgb = ObsTerm(func=head_image)
+        # 手首カメラのカラー画像。VLAの学習データの入力になる。
         self.observations.policy.wrist_rgb = ObsTerm(func=wrist_image)
+        # エピソードの始めに、床の画像・模様の大きさと向き・積み木の色をランダムに変える。実機の見た目の違いに強くするため。
         self.events.randomize_look = EventTerm(
             func=randomize_look, mode='reset',
             params={'tile_range': (0.6, 2.0), 'block_gain_range': (0.75, 1.3), 'block_tint_range': (0.85, 1.15)})

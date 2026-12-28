@@ -1,8 +1,7 @@
-"""Replay recorded episodes (no images) with the head and wrist cameras and the varied look, and save the ones that
-still lift the block, so the recordings themselves can be trained on like the episodes Mimic generates.
+"""画像の無いエピソードを、頭部・手首カメラを付けて見た目を変えながら再生し、再生でも積み木が持ち上がったものを保存する。
 
-Each episode starts from its recorded arm angles and block pose and follows its recorded actions. Run with the
-Isaac Lab Python environment, e.g.
+記録そのものも、Mimicが作るエピソードと同じように学習に使えるようにするため。各エピソードは、記録したアームの角度と
+積み木の位置から始め、記録したアクションに従う。Isaac LabのPython環境で動かす。例:
     DIEGOBOT_LIGHT=500 python server/vla/isaac/render_sources.py data/vla/isaac/raw/pick_block_sim.hdf5 \
         --dataset data/vla/isaac/rendered/pick_block_sim_light500.hdf5
 """
